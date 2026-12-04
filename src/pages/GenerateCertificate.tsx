@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import Layout from '@/components/Layout';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -7,11 +7,13 @@ import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 import { generateCertificate } from '@/services/certificateService';
 import { useAuth } from '@/contexts/AuthContext';
-import { CertificateData } from '@/types/certificate';
+import { Certificate, CertificateData } from '@/types/certificate';
 import CertificatePreview from '@/components/CertificatePreview';
 import MetaMaskButton from '@/components/MetaMaskButton';
 import TemplateSelector, { CertificateTemplate } from '@/components/templates/TemplateSelector';
-import { ShieldAlert, ExternalLink, ArrowRight, CheckCircle2 } from 'lucide-react';
+import { generateCertificatePDFBlob } from '@/utils/downloadUtils';
+import { getIPFSGatewayUrl } from '@/lib/ipfs';
+import { ShieldAlert, ExternalLink, ArrowRight, CheckCircle2, FileText } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
 const GenerateCertificate = () => {
@@ -20,15 +22,22 @@ const GenerateCertificate = () => {
   const navigate = useNavigate();
 
   const [isGenerating, setIsGenerating] = useState(false);
-  const [certificate, setCertificate] = useState<any>(null);
+  const [mintingStage, setMintingStage] = useState<string>('');
+  const [certificate, setCertificate] = useState<Certificate | null>(null);
+  const [draftForPdf, setDraftForPdf] = useState<Certificate | null>(null);
   const [isMetaMaskConnected, setIsMetaMaskConnected] = useState(false);
   const [selectedTemplate, setSelectedTemplate] = useState<CertificateTemplate>('classic');
-  
+  const pdfRenderRef = useRef<HTMLDivElement>(null);
+
   const [formData, setFormData] = useState<CertificateData>({
     firstName: '',
     lastName: '',
     organization: '',
     certifiedFor: '',
+    college: '',
+    department: '',
+    universityOrderNumber: '',
+    universityOrderDate: '',
     assignedDate: new Date().toISOString().split('T')[0],
     duration: '1',
     recipientEmail: '',
@@ -48,7 +57,7 @@ const GenerateCertificate = () => {
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <Button 
+              <Button
                 onClick={() => navigate('/dashboard')}
                 className="bg-blue-gradient text-white"
               >
@@ -68,7 +77,7 @@ const GenerateCertificate = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    
+
     if (!user) {
       toast({
         title: 'Authentication Error',
@@ -77,7 +86,7 @@ const GenerateCertificate = () => {
       });
       return;
     }
-    
+
     if (!isMetaMaskConnected) {
       toast({
         title: 'MetaMask Required',
@@ -86,27 +95,44 @@ const GenerateCertificate = () => {
       });
       return;
     }
-    
+
     try {
       setIsGenerating(true);
+      setMintingStage('Uploading metadata & generating QR PDF for IPFS...');
+
       const generatedCertificate = await generateCertificate(
-        { ...formData, templateType: selectedTemplate }, 
-        user
+        { ...formData, templateType: selectedTemplate },
+        user,
+        {
+          generatePdfBlob: async (draftCert) => {
+            setDraftForPdf(draftCert);
+            setMintingStage('Generating QR-embedded PDF & pinning to IPFS...');
+            // Allow React + CertificateQRCode effect to render the PNG QR data URL
+            await new Promise((resolve) => setTimeout(resolve, 450));
+            if (!pdfRenderRef.current) return null;
+            const blob = await generateCertificatePDFBlob(pdfRenderRef.current);
+            setMintingStage('Confirming certificate on Ethereum...');
+            return blob;
+          },
+        }
       );
+
       setCertificate(generatedCertificate);
-      
+
       toast({
         title: 'Certificate Minted Successfully',
         description: `Tx: ${generatedCertificate.txHash ? generatedCertificate.txHash.slice(0, 10) + '...' : 'Recorded'}`,
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Generation Error:', error);
       toast({
         title: 'Minting Failed',
-        description: error.message || 'Smart contract rejected the transaction. Verify that your connected wallet has admin authorization.',
+        description: error instanceof Error ? error.message : 'Smart contract rejected the transaction. Verify that your connected wallet has admin authorization.',
         variant: 'destructive',
       });
     } finally {
+      setDraftForPdf(null);
+      setMintingStage('');
       setIsGenerating(false);
     }
   };
@@ -120,7 +146,7 @@ const GenerateCertificate = () => {
               Certificate Minting Studio
             </h1>
             <p className="text-gray-600 text-sm mt-1">
-              Issue tamper-proof academic or professional credentials anchored on Ethereum
+              Issue tamper-proof academic or professional credentials anchored on Ethereum & IPFS with QR verification
             </p>
           </div>
           <MetaMaskButton onConnect={() => setIsMetaMaskConnected(true)} />
@@ -130,16 +156,30 @@ const GenerateCertificate = () => {
           <div className="mb-8 p-4 bg-green-50 border border-green-200 rounded-xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 animate-in fade-in">
             <div className="flex items-center gap-3">
               <CheckCircle2 className="h-6 w-6 text-green-600 flex-shrink-0" />
-              <div>
+              <div className="space-y-0.5">
                 <h4 className="font-semibold text-green-900 text-sm">Certificate Successfully Issued!</h4>
                 <p className="text-xs text-green-700">
-                  IPFS CID: <span className="font-mono">{certificate.ipfsHash}</span>
+                  Metadata IPFS CID: <span className="font-mono">{certificate.ipfsHash}</span>
                 </p>
+                {certificate.pdfIpfsHash && (
+                  <p className="text-xs text-green-700 flex items-center gap-1.5">
+                    <FileText className="h-3.5 w-3.5" />
+                    PDF IPFS CID: <span className="font-mono">{certificate.pdfIpfsHash}</span>
+                    <a
+                      href={getIPFSGatewayUrl(certificate.pdfIpfsHash)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline inline-flex items-center gap-0.5 font-medium ml-1"
+                    >
+                      Open PDF <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </p>
+                )}
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <Button 
-                size="sm" 
+              <Button
+                size="sm"
                 variant="outline"
                 className="bg-white text-xs"
                 onClick={() => navigate(`/certificate/${certificate.id}`)}
@@ -201,15 +241,67 @@ const GenerateCertificate = () => {
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="certifiedFor">Certification Title / Course</Label>
+                  <Label htmlFor="certifiedFor">Certification Title / Degree / Course</Label>
                   <Input
                     id="certifiedFor"
                     name="certifiedFor"
-                    placeholder="Full Stack Blockchain Development"
+                    placeholder="B.Sc. Computer Science"
                     value={formData.certifiedFor}
                     onChange={handleInputChange}
                     required
                   />
+                </div>
+
+                {/* Academic Registry Fields (Paper 2 Table 2 Parity) */}
+                <div className="p-4 rounded-xl bg-slate-50/80 border border-slate-200 space-y-4">
+                  <div className="text-xs font-semibold text-slate-700 uppercase tracking-wider">
+                    Academic Registry Details (Optional)
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <Label htmlFor="college">College / Faculty</Label>
+                      <Input
+                        id="college"
+                        name="college"
+                        placeholder="College of Science"
+                        value={formData.college || ''}
+                        onChange={handleInputChange}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="department">Department</Label>
+                      <Input
+                        id="department"
+                        name="department"
+                        placeholder="Department of Computer Science"
+                        value={formData.department || ''}
+                        onChange={handleInputChange}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <Label htmlFor="universityOrderNumber">University Order Number</Label>
+                      <Input
+                        id="universityOrderNumber"
+                        name="universityOrderNumber"
+                        placeholder="UO-2026-1042"
+                        value={formData.universityOrderNumber || ''}
+                        onChange={handleInputChange}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="universityOrderDate">University Order Date</Label>
+                      <Input
+                        id="universityOrderDate"
+                        name="universityOrderDate"
+                        type="date"
+                        value={formData.universityOrderDate || ''}
+                        onChange={handleInputChange}
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -263,13 +355,13 @@ const GenerateCertificate = () => {
                   {isGenerating ? (
                     <span className="flex items-center gap-2">
                       <span className="animate-spin h-4 w-4 border-2 border-white border-t-transparent rounded-full"></span>
-                      Recording on Ethereum & IPFS...
+                      {mintingStage || 'Recording on Ethereum & IPFS...'}
                     </span>
                   ) : (
                     'Mint & Issue Certificate'
                   )}
                 </Button>
-                
+
                 {!isMetaMaskConnected && (
                   <p className="text-xs text-amber-700 bg-amber-50 p-2.5 rounded-lg border border-amber-200">
                     ⚠️ Connect your MetaMask wallet using the button above to sign the smart contract issuance.
@@ -293,6 +385,29 @@ const GenerateCertificate = () => {
             />
           </div>
         </div>
+
+        {/* Offscreen render target for generating the QR-embedded PDF uploaded to IPFS */}
+        {draftForPdf && (
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'fixed',
+              left: '-10000px',
+              top: 0,
+              width: '1120px',
+              pointerEvents: 'none',
+              opacity: 0,
+            }}
+          >
+            <div ref={pdfRenderRef} className="certificate-download-container bg-white rounded-lg">
+              <CertificatePreview
+                certificate={draftForPdf}
+                user={user}
+                templateType={selectedTemplate}
+              />
+            </div>
+          </div>
+        )}
       </div>
     </Layout>
   );

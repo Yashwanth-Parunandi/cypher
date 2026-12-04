@@ -12,12 +12,17 @@ const express = require('express');
 const cors = require('cors');
 const dotenv = require('dotenv');
 const axios = require('axios');
+const multer = require('multer');
 
 // Load env from project root
 dotenv.config();
 
 const app = express();
 const PORT = Number(process.env.PORT) || 4000;
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024 },
+});
 
 // Middlewares
 app.use(cors());
@@ -70,6 +75,54 @@ app.post('/api/pinJSON', async (req, res) => {
     const status = err?.response?.status || 500;
     const payload = err?.response?.data || { error: 'Failed to pin JSON' };
     return res.status(status).json(payload);
+  }
+});
+
+// POST /api/pinFile -> multipart/form-data with field "file"
+app.post('/api/pinFile', upload.single('file'), async (req, res) => {
+  try {
+    if (!PINATA_API_KEY || !PINATA_SECRET_API_KEY) {
+      return res.status(500).json({ error: 'Server not configured with Pinata credentials' });
+    }
+
+    if (!req.file) {
+      return res.status(400).json({ error: 'Missing "file" in multipart form-data' });
+    }
+
+    const formData = new FormData();
+    const blob = new Blob([req.file.buffer], {
+      type: req.file.mimetype || 'application/pdf',
+    });
+    formData.append('file', blob, req.file.originalname || 'certificate.pdf');
+    formData.append(
+      'pinataMetadata',
+      JSON.stringify({
+        name: req.file.originalname || `Certificate-${Date.now()}.pdf`,
+      })
+    );
+
+    const response = await fetch('https://api.pinata.cloud/pinning/pinFileToIPFS', {
+      method: 'POST',
+      headers: {
+        pinata_api_key: PINATA_API_KEY,
+        pinata_secret_api_key: PINATA_SECRET_API_KEY,
+      },
+      body: formData,
+    });
+
+    const data = await response.json();
+    if (!response.ok) {
+      return res.status(response.status).json(data || { error: 'Failed to pin file to Pinata' });
+    }
+
+    return res.json({
+      hash: data.IpfsHash,
+      size: data.PinSize,
+      timestamp: data.Timestamp,
+    });
+  } catch (err) {
+    console.error('Failed to pin file:', err?.message || err);
+    return res.status(500).json({ error: err?.message || 'Failed to pin file' });
   }
 });
 

@@ -59,6 +59,65 @@ export const uploadToPinata = async (data: any): Promise<string | null> => {
   }
 };
 
+export const uploadFileToPinata = async (
+  file: Blob,
+  fileName = `Certificate-${Date.now()}.pdf`
+): Promise<string | null> => {
+  // 1. Try local secure proxy server first
+  try {
+    const proxyFormData = new FormData();
+    proxyFormData.append('file', file, fileName);
+
+    const proxyResponse = await axios.post(
+      'http://localhost:4000/api/pinFile',
+      proxyFormData,
+      { timeout: 15000 }
+    );
+    if (proxyResponse.data?.hash) {
+      return normalizeIPFSHash(proxyResponse.data.hash).raw;
+    }
+  } catch {
+    // Local proxy not running, fall back to direct Pinata API
+  }
+
+  // 2. Fallback to direct Pinata API
+  try {
+    const apiKey = import.meta.env.VITE_PINATA_API_KEY || import.meta.env.PINATA_API_KEY;
+    const secretApiKey = import.meta.env.VITE_PINATA_SECRET_API_KEY || import.meta.env.PINATA_SECRET_API_KEY;
+
+    if (!apiKey || !secretApiKey) {
+      console.warn('Pinata API keys not found in environment. Skipping PDF file upload to IPFS.');
+      return null;
+    }
+
+    const formData = new FormData();
+    formData.append('file', file, fileName);
+    formData.append(
+      'pinataMetadata',
+      JSON.stringify({
+        name: fileName,
+      })
+    );
+
+    const response = await axios.post(
+      'https://api.pinata.cloud/pinning/pinFileToIPFS',
+      formData,
+      {
+        headers: {
+          pinata_api_key: apiKey,
+          pinata_secret_api_key: secretApiKey,
+        },
+        timeout: 60000,
+      }
+    );
+
+    return normalizeIPFSHash(response.data.IpfsHash).raw;
+  } catch (error) {
+    console.error('IPFS PDF file upload error:', error);
+    return null;
+  }
+};
+
 export const getFromIPFS = async (ipfsHash: string): Promise<any> => {
   const { raw } = normalizeIPFSHash(ipfsHash);
   const controllers = IPFS_GATEWAYS.map(() => new AbortController());

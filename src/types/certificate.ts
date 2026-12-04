@@ -5,6 +5,10 @@ export interface CertificateData {
   lastName: string;
   organization: string;
   certifiedFor: string;
+  college?: string;
+  department?: string;
+  universityOrderNumber?: string;
+  universityOrderDate?: string;
   assignedDate: string;
   duration?: string;
   recipientEmail: string;
@@ -15,6 +19,9 @@ export interface Certificate extends CertificateData {
   id: string;
   ipfsHash: string;
   ipfsUri?: string;
+  pdfIpfsHash?: string;
+  pdfIpfsUri?: string;
+  certificateIdOnChain?: string;
   issuedBy: string;
   issuedOn: string;
   expiresOn?: string;

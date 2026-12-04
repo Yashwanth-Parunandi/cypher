@@ -14,13 +14,33 @@ contract CertVault {
         uint256 revokedAt;
     }
 
+    struct AcademicDetails {
+        string college;
+        string department;
+        string universityOrderNumber;
+        string universityOrderDate;
+        string pdfIpfsHash;
+    }
+
     address public owner;
     mapping(address => bool) public isAdmin;
 
     mapping(bytes32 => Certificate) public certificates;
+    mapping(bytes32 => AcademicDetails) public academicDetails;
     mapping(bytes32 => bool) public isValidIPFS;
+    bytes32[] public certificateIds;
 
     event CertificateIssued(string ipfsHash, string recipientName, string courseName, uint256 issuedOn, address indexed issuer);
+    event AcademicCertificateIssued(
+        bytes32 indexed certificateId,
+        string ipfsHash,
+        string pdfIpfsHash,
+        string college,
+        string department,
+        string universityOrderNumber,
+        string universityOrderDate,
+        address indexed issuer
+    );
     event CertificateRevoked(string ipfsHash, uint256 revokedAt, address indexed revokedBy);
     event AdminAdded(address indexed account);
     event AdminRemoved(address indexed account);
@@ -101,16 +121,16 @@ contract CertVault {
         emit AdminRemoved(_account);
     }
 
-    function issueCertificate(
+    function _storeCertificate(
         string memory _recipientName,
         string memory _courseName,
         string memory _ipfsHash
-    ) external onlyAdmin {
+    ) internal returns (bytes32 key, string memory normalizedHash) {
         require(bytes(_recipientName).length > 0, "Invalid recipient");
         require(bytes(_courseName).length > 0, "Invalid course");
         require(bytes(_ipfsHash).length > 0, "Invalid IPFS hash");
-        string memory normalizedHash = _normalizeIPFSHash(_ipfsHash);
-        bytes32 key = keccak256(abi.encodePacked(normalizedHash));
+        normalizedHash = _normalizeIPFSHash(_ipfsHash);
+        key = keccak256(abi.encodePacked(normalizedHash));
         require(certificates[key].issuedOn == 0, "Certificate already issued");
 
         certificates[key] = Certificate({
@@ -122,8 +142,52 @@ contract CertVault {
             revokedAt: 0
         });
         isValidIPFS[key] = true;
+        certificateIds.push(key);
 
         emit CertificateIssued(normalizedHash, _recipientName, _courseName, block.timestamp, msg.sender);
+    }
+
+    function issueCertificate(
+        string memory _recipientName,
+        string memory _courseName,
+        string memory _ipfsHash
+    ) external onlyAdmin {
+        _storeCertificate(_recipientName, _courseName, _ipfsHash);
+    }
+
+    function issueAcademicCertificate(
+        string memory _recipientName,
+        string memory _courseName,
+        string memory _ipfsHash,
+        string memory _college,
+        string memory _department,
+        string memory _universityOrderNumber,
+        string memory _universityOrderDate,
+        string memory _pdfIpfsHash
+    ) external onlyAdmin returns (bytes32) {
+        (bytes32 key, string memory normalizedHash) = _storeCertificate(_recipientName, _courseName, _ipfsHash);
+        string memory normalizedPdfHash = bytes(_pdfIpfsHash).length > 0 ? _normalizeIPFSHash(_pdfIpfsHash) : "";
+
+        academicDetails[key] = AcademicDetails({
+            college: _college,
+            department: _department,
+            universityOrderNumber: _universityOrderNumber,
+            universityOrderDate: _universityOrderDate,
+            pdfIpfsHash: normalizedPdfHash
+        });
+
+        emit AcademicCertificateIssued(
+            key,
+            normalizedHash,
+            normalizedPdfHash,
+            _college,
+            _department,
+            _universityOrderNumber,
+            _universityOrderDate,
+            msg.sender
+        );
+
+        return key;
     }
 
     function revokeCertificate(string memory _ipfsHash) external {
@@ -151,5 +215,26 @@ contract CertVault {
         bytes32 key = keccak256(abi.encodePacked(normalizedHash));
         require(certificates[key].issuedOn != 0, "Certificate does not exist");
         return certificates[key];
+    }
+
+    function getAcademicDetails(string memory _ipfsHash) public view returns (AcademicDetails memory) {
+        require(bytes(_ipfsHash).length > 0, "Invalid IPFS hash");
+        string memory normalizedHash = _normalizeIPFSHash(_ipfsHash);
+        bytes32 key = keccak256(abi.encodePacked(normalizedHash));
+        require(certificates[key].issuedOn != 0, "Certificate does not exist");
+        return academicDetails[key];
+    }
+
+    function getCertificateById(bytes32 _certificateId)
+        public
+        view
+        returns (Certificate memory, AcademicDetails memory, bool)
+    {
+        require(certificates[_certificateId].issuedOn != 0, "Certificate does not exist");
+        return (certificates[_certificateId], academicDetails[_certificateId], isValidIPFS[_certificateId]);
+    }
+
+    function getCertificateCount() public view returns (uint256) {
+        return certificateIds.length;
     }
 }

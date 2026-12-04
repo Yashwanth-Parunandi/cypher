@@ -12,6 +12,13 @@ const READ_TIMEOUT_MS = 10_000;
 export type TransactionOptions = {
   retries?: number;
   timeoutMs?: number;
+  academicDetails?: {
+    college?: string;
+    department?: string;
+    universityOrderNumber?: string;
+    universityOrderDate?: string;
+    pdfIpfsHash?: string;
+  };
 };
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
@@ -68,14 +75,78 @@ export async function issueCertificateOnChain(
   const contract = getWriteContract();
   const hash = normalized.raw;
   const fromAddress = await contract.signer.getAddress();
+  const academic = options.academicDetails;
+  const hasAcademicPayload = Boolean(
+    academic &&
+      (academic.college ||
+        academic.department ||
+        academic.universityOrderNumber ||
+        academic.universityOrderDate ||
+        academic.pdfIpfsHash)
+  );
 
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     try {
-      await contract.estimateGas.issueCertificate(recipientName, courseName, hash, {
-        from: fromAddress,
-      });
+      let tx: ethers.ContractTransaction;
 
-      const tx: ethers.ContractTransaction = await contract.issueCertificate(recipientName, courseName, hash);
+      if (hasAcademicPayload && typeof contract.issueAcademicCertificate === 'function') {
+        const college = academic?.college?.trim() || '';
+        const department = academic?.department?.trim() || '';
+        const orderNumber = academic?.universityOrderNumber?.trim() || '';
+        const orderDate = academic?.universityOrderDate?.trim() || '';
+        const pdfHash = academic?.pdfIpfsHash ? normalizeIPFSHash(academic.pdfIpfsHash).raw : '';
+
+        let useExtended = true;
+        try {
+          await contract.estimateGas.issueAcademicCertificate(
+            recipientName,
+            courseName,
+            hash,
+            college,
+            department,
+            orderNumber,
+            orderDate,
+            pdfHash,
+            { from: fromAddress }
+          );
+        } catch (extErr: any) {
+          const errMsg = String(extErr?.reason || extErr?.message || '');
+          // If the deployed contract reverted with a business error, surface it directly.
+          // Otherwise (e.g., older deployed CertVault without issueAcademicCertificate), fall back to 3-arg issueCertificate.
+          if (
+            errMsg.includes('Not authorized') ||
+            errMsg.includes('Certificate already issued') ||
+            errMsg.includes('Invalid ')
+          ) {
+            throw extErr;
+          }
+          useExtended = false;
+        }
+
+        if (useExtended) {
+          tx = await contract.issueAcademicCertificate(
+            recipientName,
+            courseName,
+            hash,
+            college,
+            department,
+            orderNumber,
+            orderDate,
+            pdfHash
+          );
+        } else {
+          await contract.estimateGas.issueCertificate(recipientName, courseName, hash, {
+            from: fromAddress,
+          });
+          tx = await contract.issueCertificate(recipientName, courseName, hash);
+        }
+      } else {
+        await contract.estimateGas.issueCertificate(recipientName, courseName, hash, {
+          from: fromAddress,
+        });
+        tx = await contract.issueCertificate(recipientName, courseName, hash);
+      }
+
       const receipt = await withTimeout(tx.wait(0), timeoutMs);
 
       if (receipt.status !== 1) {
@@ -190,14 +261,30 @@ export async function getCertificateFromChain(ipfsHash: string): Promise<any> {
   const revokedSec = Number(rawRevokedAt);
   const isRevoked = revokedSec > 0;
   const revokedAt = isRevoked ? new Date(revokedSec * 1000).toISOString() : undefined;
+  const storedHash = normalizeIPFSHash(certData.ipfsHash || raw).raw;
+
+  let academicData: any = null;
+  if (typeof contract.getAcademicDetails === 'function') {
+    try {
+      academicData = await withTimeout<any>(contract.getAcademicDetails(storedHash), READ_TIMEOUT_MS);
+    } catch {
+      // Older deployed contract without getAcademicDetails — ignore gracefully
+    }
+  }
 
   return {
     recipientName: certData.recipientName,
     courseName: certData.courseName,
-    ipfsHash: normalizeIPFSHash(certData.ipfsHash || raw).raw,
+    ipfsHash: storedHash,
+    certificateIdOnChain: ethers.utils.solidityKeccak256(['string'], [storedHash]),
     issuer: certData.issuer,
     issuedOn,
     isRevoked,
     revokedAt,
+    college: academicData?.college || undefined,
+    department: academicData?.department || undefined,
+    universityOrderNumber: academicData?.universityOrderNumber || undefined,
+    universityOrderDate: academicData?.universityOrderDate || undefined,
+    pdfIpfsHash: academicData?.pdfIpfsHash || undefined,
   };
 }

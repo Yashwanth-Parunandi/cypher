@@ -21,6 +21,7 @@ import {
   Clock
 } from 'lucide-react';
 import CertificatePreview from '@/components/CertificatePreview';
+import CertificateQRCode from '@/components/CertificateQRCode';
 import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/contexts/AuthContext';
 import { getIPFSGatewayUrl } from '@/lib/ipfs';
@@ -133,10 +134,10 @@ const CertificateDetail = () => {
         title: 'Certificate Revoked',
         description: 'The certificate has been revoked on the smart contract.',
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast({
         title: 'Revocation Failed',
-        description: err.message || 'Could not revoke certificate on-chain.',
+        description: err instanceof Error ? err.message : 'Could not revoke certificate on-chain.',
         variant: 'destructive',
       });
     } finally {
@@ -300,6 +301,26 @@ const CertificateDetail = () => {
                     <h3 className="text-gray-500 font-medium">Awarding Body</h3>
                     <p className="mt-0.5 text-gray-800 font-medium">{certificate.organization}</p>
                   </div>
+                  {(certificate.college || certificate.department) && (
+                    <div>
+                      <h3 className="text-gray-500 font-medium">College & Department</h3>
+                      <p className="mt-0.5 text-gray-800 font-medium">
+                        {[certificate.college, certificate.department].filter(Boolean).join(' • ')}
+                      </p>
+                    </div>
+                  )}
+                  {certificate.universityOrderNumber && (
+                    <div>
+                      <h3 className="text-gray-500 font-medium">University Order Number</h3>
+                      <p className="mt-0.5 text-gray-800 font-mono">{certificate.universityOrderNumber}</p>
+                    </div>
+                  )}
+                  {certificate.universityOrderDate && (
+                    <div>
+                      <h3 className="text-gray-500 font-medium">University Order Date</h3>
+                      <p className="mt-0.5 text-gray-800">{formatDate(certificate.universityOrderDate)}</p>
+                    </div>
+                  )}
                   <div>
                     <h3 className="text-gray-500 font-medium">Date of Issue</h3>
                     <p className="mt-0.5 text-gray-800">{formatDate(certificate.issuedOn)}</p>
@@ -346,6 +367,48 @@ const CertificateDetail = () => {
                       </a>
                     </div>
                   </div>
+
+                  {certificate.pdfIpfsHash && (
+                    <div>
+                      <span className="text-gray-500 block mb-1">IPFS Stored PDF Hash</span>
+                      <div className="flex items-center gap-1 bg-gray-100 p-2 rounded font-mono text-[11px] break-all">
+                        <span>{certificate.pdfIpfsHash}</span>
+                        <button
+                          type="button"
+                          onClick={() => copyToClipboard(certificate.pdfIpfsHash!, 'PDF IPFS Hash')}
+                          className="ml-auto text-gray-500 hover:text-gray-800 flex-shrink-0"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <div className="mt-1.5 flex justify-between">
+                        <a
+                          href={getIPFSGatewayUrl(certificate.pdfIpfsHash)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-cypher-primary hover:underline flex items-center gap-1"
+                        >
+                          Open Stored PDF on IPFS <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </div>
+                    </div>
+                  )}
+
+                  {certificate.certificateIdOnChain && (
+                    <div>
+                      <span className="text-gray-500 block mb-1">On-Chain Certificate ID (Keccak256)</span>
+                      <div className="flex items-center gap-1 bg-gray-100 p-2 rounded font-mono text-[11px] break-all">
+                        <span>{certificate.certificateIdOnChain}</span>
+                        <button
+                          type="button"
+                          onClick={() => copyToClipboard(certificate.certificateIdOnChain!, 'Certificate ID')}
+                          className="ml-auto text-gray-500 hover:text-gray-800 flex-shrink-0"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {certificate.txHash && (
                     <div>
@@ -403,6 +466,13 @@ const CertificateDetail = () => {
           </DialogHeader>
 
           <div className="space-y-4 py-2">
+            <div className="flex flex-col items-center justify-center p-4 bg-slate-50 rounded-xl border border-slate-200">
+              <CertificateQRCode ipfsHash={certificate.ipfsHash} size={136} />
+              <p className="text-[11px] text-gray-500 mt-2 text-center">
+                Scan this QR code with any phone or the Cypher QR Scanner to verify on Ethereum.
+              </p>
+            </div>
+
             <div>
               <label className="text-xs font-semibold text-gray-700 block mb-1">
                 Public Verification Link

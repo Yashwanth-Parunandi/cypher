@@ -1,7 +1,9 @@
+import { ethers } from 'ethers';
 import { Certificate, CertificateData } from '../types/certificate';
 import { User } from '../types/user';
-import { uploadToPinata, getFromIPFS } from './ipfsService';
+import { uploadToPinata, uploadFileToPinata, getFromIPFS } from './ipfsService';
 import { normalizeIPFSHash } from '@/lib/ipfs';
+import { getCertificatePdfFilename } from '@/utils/downloadUtils';
 import { 
   issueCertificateOnChain, 
   validateCertificateOnChain,
@@ -87,17 +89,33 @@ function normalizeCertificateRecord(data: DocumentData, fallbackId: string): Fir
   const issuedOn = toIsoString(data.issuedOn ?? data.createdAt, new Date().toISOString());
   const assignedDate = toIsoString(data.assignedDate ?? data.issuedOn ?? issuedOn, issuedOn);
 
+  const pdfIpfsSource = data.pdfIpfsHash ?? data.pdfCid ?? data.pdfIpfsUri;
+  const normalizedPdfHash = typeof pdfIpfsSource === 'string' && pdfIpfsSource.trim().length > 0
+    ? normalizeIPFSHash(pdfIpfsSource)
+    : null;
+
   return {
     id: safeString(data.id ?? fallbackId, fallbackId),
     firstName: safeString(data.firstName),
     lastName: safeString(data.lastName),
     organization: safeString(data.organization),
     certifiedFor: safeString(data.certifiedFor),
+    college: data.college ? safeString(data.college) : undefined,
+    department: data.department ? safeString(data.department) : undefined,
+    universityOrderNumber: data.universityOrderNumber ? safeString(data.universityOrderNumber) : undefined,
+    universityOrderDate: data.universityOrderDate ? safeString(data.universityOrderDate) : undefined,
     assignedDate,
     duration: typeof data.duration === 'undefined' ? undefined : safeString(data.duration),
     recipientEmail: safeString(data.recipientEmail),
     templateType: data.templateType || 'classic',
     ipfsHash: normalizedHash?.raw ?? safeString(data.ipfsHash ?? ipfsSource),
+    pdfIpfsHash: normalizedPdfHash?.raw,
+    pdfIpfsUri: normalizedPdfHash?.prefixed,
+    certificateIdOnChain: data.certificateIdOnChain
+      ? safeString(data.certificateIdOnChain)
+      : normalizedHash?.raw
+      ? ethers.utils.solidityKeccak256(['string'], [normalizedHash.raw])
+      : undefined,
     issuedBy: safeString(data.issuedBy ?? data.issuerId ?? data.ownerId ?? data.creatorId ?? data.userId),
     issuedOn,
     expiresOn: typeof data.expiresOn !== 'undefined' && data.expiresOn ? toIsoString(data.expiresOn, '') : undefined,
@@ -128,17 +146,17 @@ async function upsertCertificateRecord(certificate: FirestoreCertificateRecord):
   const { raw } = normalizeIPFSHash(certificate.ipfsHash);
   const certDocRef = doc(db, CERTIFICATES_COLLECTION, certificate.id);
 
-  await setDoc(
-    certDocRef,
-    {
+  const sanitized = Object.fromEntries(
+    Object.entries({
       ...certificate,
       ipfsHash: raw,
       ipfsCid: raw,
       ipfsUri: `ipfs://${raw}`,
       updatedAt: new Date().toISOString(),
-    },
-    { merge: true }
+    }).filter(([, value]) => typeof value !== 'undefined')
   );
+
+  await setDoc(certDocRef, sanitized, { merge: true });
 }
 
 async function upsertUserCertificateIndex(currentUser: User, certificateId: string): Promise<void> {
@@ -269,9 +287,14 @@ async function recoverCertificateFromIPFS(hash: string): Promise<Certificate | u
     return undefined;
   }
 
+  const pdfIpfsHash = metadata.pdfIpfsHash ? normalizeIPFSHash(metadata.pdfIpfsHash).raw : undefined;
+
   return {
     id: metadata.id ?? normalizedHash,
     ipfsHash: normalizedHash,
+    pdfIpfsHash,
+    pdfIpfsUri: pdfIpfsHash ? `ipfs://${pdfIpfsHash}` : undefined,
+    certificateIdOnChain: ethers.utils.solidityKeccak256(['string'], [normalizedHash]),
     issuedBy: metadata.issuedBy ?? 'unknown',
     issuedOn: metadata.issuedOn ?? new Date().toISOString(),
     expiresOn: metadata.expiresOn,
@@ -280,6 +303,10 @@ async function recoverCertificateFromIPFS(hash: string): Promise<Certificate | u
     lastName: metadata.lastName,
     organization: metadata.organization,
     certifiedFor: metadata.certifiedFor,
+    college: metadata.college,
+    department: metadata.department,
+    universityOrderNumber: metadata.universityOrderNumber,
+    universityOrderDate: metadata.universityOrderDate,
     assignedDate: metadata.assignedDate ?? metadata.issuedOn ?? new Date().toISOString(),
     duration: metadata.duration,
     recipientEmail: metadata.recipientEmail ?? '',
@@ -304,12 +331,17 @@ function calculateExpirationDate(assignedDateStr: string, durationStr?: string):
   return expDate.toISOString();
 }
 
+export interface GenerateCertificateOptions {
+  generatePdfBlob?: (draftCertificate: Certificate) => Promise<Blob | null>;
+}
+
 /**
  * Issue and persist a new certificate.
  */
 export const generateCertificate = async (
   data: CertificateData,
-  currentUser: User
+  currentUser: User,
+  options?: GenerateCertificateOptions
 ): Promise<Certificate> => {
   if (!currentUser?.id) {
     throw new Error('You must be logged in to generate a certificate.');
@@ -323,6 +355,12 @@ export const generateCertificate = async (
   const certificateId = uuidv4();
   const assignedDate = data.assignedDate || new Date().toISOString().split('T')[0];
   const expiresOn = calculateExpirationDate(assignedDate, data.duration);
+  const issuedOn = new Date().toISOString();
+
+  const college = data.college?.trim() || undefined;
+  const department = data.department?.trim() || undefined;
+  const universityOrderNumber = data.universityOrderNumber?.trim() || undefined;
+  const universityOrderDate = data.universityOrderDate?.trim() || undefined;
 
   const certificateMetadata = {
     id: certificateId,
@@ -330,43 +368,100 @@ export const generateCertificate = async (
     lastName: data.lastName.trim(),
     organization: data.organization.trim(),
     certifiedFor: data.certifiedFor.trim(),
+    ...(college ? { college } : {}),
+    ...(department ? { department } : {}),
+    ...(universityOrderNumber ? { universityOrderNumber } : {}),
+    ...(universityOrderDate ? { universityOrderDate } : {}),
     assignedDate,
     duration: data.duration,
     recipientEmail: data.recipientEmail.trim(),
     templateType: data.templateType || 'classic',
     issuedBy: currentUser.id,
-    issuedOn: new Date().toISOString(),
+    issuedOn,
     expiresOn,
   };
 
   try {
-    // 1. Upload metadata to IPFS
+    // 1. Upload JSON metadata to IPFS
     const uploadedIpfsHash = await uploadToPinata(certificateMetadata);
     if (!uploadedIpfsHash) {
       throw new Error('Failed to upload certificate metadata to IPFS. Please verify your connection or Pinata credentials.');
     }
 
     const { raw: rawCid, prefixed: prefixedCid } = normalizeIPFSHash(uploadedIpfsHash);
+    const certificateIdOnChain = ethers.utils.solidityKeccak256(['string'], [rawCid]);
 
-    // 2. Issue on Blockchain (Smart Contract)
+    // 2. Render & upload the generated PDF (with embedded QR code pointing to rawCid) to IPFS
+    let pdfIpfsHash: string | undefined;
+    let pdfIpfsUri: string | undefined;
+    if (options?.generatePdfBlob) {
+      try {
+        const draftCert: Certificate = {
+          ...data,
+          college,
+          department,
+          universityOrderNumber,
+          universityOrderDate,
+          id: certificateId,
+          ipfsHash: rawCid,
+          ipfsCid: rawCid,
+          ipfsUri: prefixedCid,
+          certificateIdOnChain,
+          issuedBy: currentUser.id,
+          issuedOn,
+          expiresOn,
+          templateType: data.templateType || 'classic',
+          assignedDate,
+        };
+        const pdfBlob = await options.generatePdfBlob(draftCert);
+        if (pdfBlob) {
+          const uploadedPdfCid = await uploadFileToPinata(pdfBlob, getCertificatePdfFilename(draftCert));
+          if (uploadedPdfCid) {
+            const normalizedPdf = normalizeIPFSHash(uploadedPdfCid);
+            pdfIpfsHash = normalizedPdf.raw;
+            pdfIpfsUri = normalizedPdf.prefixed;
+          }
+        }
+      } catch (pdfUploadErr) {
+        console.warn('Could not upload generated certificate PDF to IPFS; continuing with metadata CID:', pdfUploadErr);
+      }
+    }
+
+    // 3. Issue on Blockchain (Smart Contract)
     const recipientName = `${data.firstName.trim()} ${data.lastName.trim()}`;
     let blockchainTxHash = '';
     let blockchainSuccess = false;
 
     try {
-      blockchainTxHash = await issueCertificateOnChain(recipientName, data.certifiedFor.trim(), rawCid);
+      blockchainTxHash = await issueCertificateOnChain(recipientName, data.certifiedFor.trim(), rawCid, {
+        academicDetails: {
+          college,
+          department,
+          universityOrderNumber,
+          universityOrderDate,
+          pdfIpfsHash,
+        },
+      });
       blockchainSuccess = true;
     } catch (blockchainError: any) {
       console.error('Blockchain certificate issuance failed:', blockchainError);
       throw new Error(`Blockchain registration failed: ${blockchainError.message || 'Smart contract rejected transaction'}`);
     }
 
-    // 3. Construct Certificate entity
+    // 4. Construct Certificate entity
     const certificate: Certificate = {
+      ...data,
+      college,
+      department,
+      universityOrderNumber,
+      universityOrderDate,
       id: certificateId,
       ipfsHash: rawCid,
+      pdfIpfsHash,
+      pdfIpfsUri,
+      certificateIdOnChain,
       issuedBy: currentUser.id,
-      issuedOn: new Date().toISOString(),
+      issuedOn,
       expiresOn,
       templateType: data.templateType || 'classic',
       ipfsCid: rawCid,
@@ -374,11 +469,10 @@ export const generateCertificate = async (
       blockchainValid: blockchainSuccess,
       txHash: blockchainTxHash,
       revoked: false,
-      ...data,
       assignedDate,
     };
 
-    // 4. Save to Firestore
+    // 5. Save to Firestore
     if (db) {
       try {
         await withTimeout(
@@ -448,7 +542,25 @@ export const validateCertificate = async (hash: string): Promise<{
     return cert;
   })();
 
-  const [{ valid: onChainValid, details: chainDetails }, certificate] = await Promise.all([onChainPromise, dbPromise]);
+  const [{ valid: onChainValid, details: chainDetails }, loadedCertificate] = await Promise.all([onChainPromise, dbPromise]);
+
+  const certificate: Certificate | undefined = loadedCertificate
+    ? {
+        ...loadedCertificate,
+        college: loadedCertificate.college || chainDetails?.college,
+        department: loadedCertificate.department || chainDetails?.department,
+        universityOrderNumber: loadedCertificate.universityOrderNumber || chainDetails?.universityOrderNumber,
+        universityOrderDate: loadedCertificate.universityOrderDate || chainDetails?.universityOrderDate,
+        pdfIpfsHash: loadedCertificate.pdfIpfsHash || chainDetails?.pdfIpfsHash,
+        pdfIpfsUri:
+          loadedCertificate.pdfIpfsUri ||
+          (chainDetails?.pdfIpfsHash ? `ipfs://${chainDetails.pdfIpfsHash}` : undefined),
+        certificateIdOnChain:
+          loadedCertificate.certificateIdOnChain ||
+          chainDetails?.certificateIdOnChain ||
+          ethers.utils.solidityKeccak256(['string'], [normalized]),
+      }
+    : undefined;
 
   // Determine revocation state from on‑chain details or DB flag
   let isRevoked = false;
