@@ -114,12 +114,12 @@ export const getUserProfile = (uid: string): Promise<User | null> => {
       if (userSnapshot.exists()) {
         const data = userSnapshot.data();
         const storedUserType = data.userType;
-        const profileUserType: UserType =
-          storedUserType === 'admin' || storedUserType === 'issuer' || storedUserType === 'recipient'
-            ? storedUserType
-            : 'recipient';
+        const hasValidFirestoreRole =
+          storedUserType === 'admin' || storedUserType === 'issuer' || storedUserType === 'recipient';
         const email = data.email || auth?.currentUser?.email || '';
-        const userType = getCachedUserType(uid, email) || profileUserType;
+        const userType: UserType = hasValidFirestoreRole
+          ? storedUserType
+          : getCachedUserType(uid, email) || 'recipient';
         cacheUserType(uid, userType, email);
         return {
           id: uid,
@@ -279,21 +279,23 @@ export const registerUser = async (credentials: AuthCredentials): Promise<User> 
       });
     }
     if (db) {
-      void withTimeout(
-        setDoc(doc(db, USERS_COLLECTION, user.uid), {
-          id: user.uid,
-          email: credentials.email,
-          fullName,
-          userType,
-          certificates: [],
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        }),
-        PROFILE_WRITE_TIMEOUT_MS,
-        'Saving your role profile timed out.'
-      ).catch((firestoreError) => {
+      try {
+        await withTimeout(
+          setDoc(doc(db, USERS_COLLECTION, user.uid), {
+            id: user.uid,
+            email: credentials.email,
+            fullName,
+            userType,
+            certificates: [],
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          }),
+          PROFILE_WRITE_TIMEOUT_MS,
+          'Saving your role profile timed out.'
+        );
+      } catch (firestoreError) {
         console.error('Failed to save new user role/profile to Firestore:', firestoreError);
-      });
+      }
     }
 
     return {

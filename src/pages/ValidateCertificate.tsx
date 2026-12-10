@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import Layout from '@/components/Layout';
 import { Card, CardContent } from '@/components/ui/card';
@@ -8,17 +8,16 @@ import { useToast } from '@/hooks/use-toast';
 import { validateCertificate } from '@/services/certificateService';
 import { Certificate } from '@/types/certificate';
 import CertificatePreview from '@/components/CertificatePreview';
+import QRScannerModal from '@/components/QRScannerModal';
 import { 
   Search, 
   ShieldCheck, 
   ShieldAlert, 
-  Clock, 
   ExternalLink, 
-  Copy, 
-  FileCheck,
-  CheckCircle2,
-  XCircle,
-  AlertTriangle
+  AlertTriangle,
+  Camera,
+  Upload,
+  FileText
 } from 'lucide-react';
 import { getIPFSGatewayUrl } from '@/lib/ipfs';
 
@@ -28,6 +27,8 @@ const ValidateCertificate = () => {
   const [hash, setHash] = useState('');
   const [isValidating, setIsValidating] = useState(false);
   const [certificate, setCertificate] = useState<Certificate | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannerMode, setScannerMode] = useState<'camera' | 'upload'>('camera');
   const [validationResult, setValidationResult] = useState<{
     isValid: boolean;
     message: string;
@@ -38,7 +39,7 @@ const ValidateCertificate = () => {
 
   const queryHash = searchParams.get('hash') || searchParams.get('cid');
 
-  const executeValidation = async (targetHash: string) => {
+  const executeValidation = useCallback(async (targetHash: string) => {
     if (!targetHash.trim()) {
       toast({
         title: 'Input Required',
@@ -85,23 +86,23 @@ const ValidateCertificate = () => {
           variant: 'destructive',
         });
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
       toast({
         title: 'Validation Error',
-        description: error.message || 'Could not complete verification.',
+        description: error instanceof Error ? error.message : 'Could not complete verification.',
         variant: 'destructive',
       });
     } finally {
       setIsValidating(false);
     }
-  };
+  }, [toast]);
 
   useEffect(() => {
     if (queryHash) {
       setHash(queryHash);
       void executeValidation(queryHash);
     }
-  }, [queryHash]);
+  }, [queryHash, executeValidation]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -171,16 +172,47 @@ const ValidateCertificate = () => {
                     )}
                   </Button>
                 </div>
-                <div className="flex justify-between items-center text-xs text-gray-500 mt-2">
-                  <span>Any employer or third-party can verify credentials freely without creating an account.</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setScannerMode('camera');
+                        setScannerOpen(true);
+                      }}
+                      className="text-xs h-8 flex items-center gap-1.5"
+                    >
+                      <Camera className="h-3.5 w-3.5 text-cypher-primary" />
+                      Scan QR (Webcam)
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setScannerMode('upload');
+                        setScannerOpen(true);
+                      }}
+                      className="text-xs h-8 flex items-center gap-1.5"
+                    >
+                      <Upload className="h-3.5 w-3.5 text-cypher-primary" />
+                      Upload QR Image
+                    </Button>
+                  </div>
+
                   <button
                     type="button"
                     onClick={() => { setHash(sampleHash); void executeValidation(sampleHash); }}
-                    className="text-cypher-primary hover:underline font-medium"
+                    className="text-cypher-primary hover:underline text-xs font-medium"
                   >
                     Use Sample Hash
                   </button>
                 </div>
+                <p className="text-xs text-gray-500">
+                  Any employer or third-party can verify credentials via IPFS hash or QR code without creating an account.
+                </p>
               </div>
             </form>
           </CardContent>
@@ -265,6 +297,33 @@ const ValidateCertificate = () => {
                           </span>
                         </div>
 
+                        {(certificate.college || certificate.department) && (
+                          <div>
+                            <span className="text-gray-500 block">College & Department</span>
+                            <span className="font-medium text-gray-900">
+                              {[certificate.college, certificate.department].filter(Boolean).join(' • ')}
+                            </span>
+                          </div>
+                        )}
+
+                        {certificate.universityOrderNumber && (
+                          <div>
+                            <span className="text-gray-500 block">University Order Number</span>
+                            <span className="font-mono font-medium text-gray-900">
+                              {certificate.universityOrderNumber}
+                            </span>
+                          </div>
+                        )}
+
+                        {certificate.universityOrderDate && (
+                          <div>
+                            <span className="text-gray-500 block">University Order Date</span>
+                            <span className="font-medium text-gray-900">
+                              {new Date(certificate.universityOrderDate).toLocaleDateString()}
+                            </span>
+                          </div>
+                        )}
+
                         <div>
                           <span className="text-gray-500 block">Issued Date</span>
                           <span className="font-medium text-gray-900">
@@ -281,8 +340,17 @@ const ValidateCertificate = () => {
                           </div>
                         )}
 
+                        {certificate.certificateIdOnChain && (
+                          <div className="pt-2 border-t">
+                            <span className="text-gray-500 block mb-1">On-Chain Certificate ID (Keccak256)</span>
+                            <div className="bg-gray-100 p-2 rounded text-[11px] font-mono break-all">
+                              {certificate.certificateIdOnChain}
+                            </div>
+                          </div>
+                        )}
+
                         <div className="pt-2 border-t">
-                          <span className="text-gray-500 block mb-1">IPFS Immutable CID</span>
+                          <span className="text-gray-500 block mb-1">IPFS Metadata CID</span>
                           <div className="flex items-center gap-1 bg-gray-100 p-2 rounded text-[11px] font-mono break-all">
                             <span>{certificate.ipfsHash}</span>
                           </div>
@@ -295,6 +363,24 @@ const ValidateCertificate = () => {
                             View Raw IPFS Payload <ExternalLink className="h-3 w-3" />
                           </a>
                         </div>
+
+                        {certificate.pdfIpfsHash && (
+                          <div className="pt-2 border-t">
+                            <span className="text-gray-500 block mb-1">Immutable PDF on IPFS</span>
+                            <div className="flex items-center gap-1 bg-gray-100 p-2 rounded text-[11px] font-mono break-all">
+                              <span>{certificate.pdfIpfsHash}</span>
+                            </div>
+                            <a
+                              href={getIPFSGatewayUrl(certificate.pdfIpfsHash)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="mt-2 text-cypher-primary hover:underline text-xs flex items-center gap-1 font-medium"
+                            >
+                              <FileText className="h-3 w-3" />
+                              Open Stored IPFS PDF <ExternalLink className="h-3 w-3" />
+                            </a>
+                          </div>
+                        )}
                       </div>
                     </CardContent>
                   </Card>
@@ -304,6 +390,16 @@ const ValidateCertificate = () => {
           </div>
         )}
       </div>
+
+      <QRScannerModal
+        open={scannerOpen}
+        initialMode={scannerMode}
+        onOpenChange={setScannerOpen}
+        onScanSuccess={(extractedHash) => {
+          setHash(extractedHash);
+          void executeValidation(extractedHash);
+        }}
+      />
     </Layout>
   );
 };
