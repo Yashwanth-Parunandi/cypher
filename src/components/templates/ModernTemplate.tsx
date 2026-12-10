@@ -29,14 +29,14 @@ const ModernTemplate: React.FC<ModernTemplateProps> = ({ data, certificate }) =>
     <div className="certificate-template max-w-2xl mx-auto rounded-lg p-8 bg-gradient-to-br from-blue-50 to-white shadow-xl">
       <div className="absolute top-0 left-0 w-full h-2 bg-gradient-to-r from-blue-500 to-purple-600"></div>
 
-      <div className="certificate-header flex justify-between items-center mb-8">
+      <div className="certificate-header flex justify-between items-center mb-5">
         <Logo size="md" showText={true} />
-        <div className="text-xs text-right text-gray-500 space-y-0.5">
+        <div className="text-xs text-right text-gray-500 space-y-0.5 max-w-[260px]">
           {certificate && (
-            <div>Certificate ID: <span className="font-mono">{certificate.id.substring(0, 8)}...</span></div>
+            <div className="truncate">Certificate ID: <span className="font-mono">{certificate.id}</span></div>
           )}
           {certificate?.ipfsHash && (
-            <div>IPFS: <span className="font-mono">{certificate.ipfsHash.substring(0, 8)}...</span></div>
+            <div className="truncate">IPFS: <span className="font-mono">{certificate.ipfsHash}</span></div>
           )}
           {data.universityOrderNumber && (
             <div>Order No: <span className="font-mono">{data.universityOrderNumber}</span></div>
@@ -44,7 +44,7 @@ const ModernTemplate: React.FC<ModernTemplateProps> = ({ data, certificate }) =>
         </div>
       </div>
 
-      <div className="text-center mb-8">
+      <div className="text-center mb-5">
         <div className="mb-5">
           <span className="certificate-verification inline-block px-4 py-1 rounded-full bg-blue-100 text-blue-800 text-sm font-medium">
             Blockchain Verified
@@ -83,7 +83,7 @@ const ModernTemplate: React.FC<ModernTemplateProps> = ({ data, certificate }) =>
         )}
       </div>
 
-      <div className="certificate-footer flex justify-between items-end mt-8 pt-6 border-t border-gray-200 gap-4">
+      <div className="certificate-footer flex justify-between items-end mt-6 pt-4 border-t border-gray-200 gap-4">
         <div className="certificate-signature text-center flex-1">
           <div className="signature-line w-32 border-b border-gray-400 mx-auto mb-2"></div>
           <p className="certificate-signature-label text-sm text-gray-600">Issuer Signature</p>
@@ -104,8 +104,8 @@ const ModernTemplate: React.FC<ModernTemplateProps> = ({ data, certificate }) =>
       </div>
 
       {certificate && (
-        <div className="certificate-verification-info mt-6 pt-3 text-center">
-          <p className="text-xs text-gray-500">
+        <div className="certificate-verification-info mt-4 pt-3 text-center">
+          <p className="text-xs text-gray-500 break-all">
             Scan the QR code or verify online using the IPFS hash: <span className="font-mono">{certificate.ipfsHash}</span>
           </p>
         </div>

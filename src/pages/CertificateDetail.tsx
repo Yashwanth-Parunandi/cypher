@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { getCertificateById, revokeCertificate } from '@/services/certificateService';
+import { validateCertificateOnChain } from '@/services/transactionService';
 import { downloadCertificateAsPDF } from '@/utils/downloadUtils';
 import { Certificate } from '@/types/certificate';
 import { 
@@ -53,6 +54,14 @@ const CertificateDetail = () => {
       if (id) {
         try {
           const certResult = await getCertificateById(id);
+          if (certResult && certResult.ipfsHash && !certResult.revoked) {
+            try {
+              const onChainValid = await validateCertificateOnChain(certResult.ipfsHash);
+              certResult.blockchainValid = onChainValid;
+            } catch {
+              // Keep existing blockchainValid flag if RPC is unavailable
+            }
+          }
           if (!cancelled) {
             setCertificate(certResult || null);
           }
@@ -173,7 +182,13 @@ const CertificateDetail = () => {
   const isExpired = certificate.expiresOn && new Date(certificate.expiresOn) < new Date();
   const isRevoked = Boolean(certificate.revoked);
   const isBlockchainValid = Boolean(certificate.blockchainValid) && !isRevoked;
-  const canRevoke = user && (user.userType === 'admin' || (user.userType === 'issuer' && certificate.issuedBy === user.id));
+  const canRevoke = user && (
+    user.userType === 'admin' ||
+    (user.userType === 'issuer' && (
+      certificate.issuedBy === user.id ||
+      (certificate.issuedByEmail && user.email && certificate.issuedByEmail.toLowerCase() === user.email.toLowerCase())
+    ))
+  );
   const verificationUrl = `${window.location.origin}/validate?hash=${certificate.ipfsHash}`;
 
   const formatDate = (dateString?: string) => {

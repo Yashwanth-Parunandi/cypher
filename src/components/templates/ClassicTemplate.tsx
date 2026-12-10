@@ -27,14 +27,14 @@ const ClassicTemplate: React.FC<ClassicTemplateProps> = ({ data, certificate }) 
 
   return (
     <div className="certificate-template max-w-2xl mx-auto border-4 border-blue-100 rounded-lg p-8 bg-white shadow-lg">
-      <div className="certificate-header flex justify-between items-center mb-6">
+      <div className="certificate-header flex justify-between items-center mb-5">
         <Logo size="md" showText={true} />
-        <div className="text-xs text-right text-gray-500 space-y-0.5">
+        <div className="text-xs text-right text-gray-500 space-y-0.5 max-w-[260px]">
           {certificate && (
-            <div>Certificate ID: <span className="font-mono">{certificate.id.substring(0, 8)}...</span></div>
+            <div className="truncate">Certificate ID: <span className="font-mono">{certificate.id}</span></div>
           )}
           {certificate?.ipfsHash && (
-            <div>IPFS: <span className="font-mono">{certificate.ipfsHash.substring(0, 8)}...</span></div>
+            <div className="truncate">IPFS: <span className="font-mono">{certificate.ipfsHash}</span></div>
           )}
           {data.universityOrderNumber && (
             <div>Order No: <span className="font-mono">{data.universityOrderNumber}</span></div>
@@ -50,13 +50,13 @@ const ClassicTemplate: React.FC<ClassicTemplateProps> = ({ data, certificate }) 
         </div>
       )}
 
-      <div className="text-center mb-8">
+      <div className="text-center mb-5">
         <h1 className="certificate-title text-2xl font-bold text-indigo-600 uppercase tracking-wider">
           CERTIFICATE OF EXCELLENCE
         </h1>
       </div>
 
-      <div className="text-center mb-8">
+      <div className="text-center mb-6">
         <p className="text-gray-600 mb-4">This certifies that</p>
         <div className="certificate-recipient">
           <h2 className="text-3xl font-bold mb-1">{fullName}</h2>
@@ -86,7 +86,7 @@ const ClassicTemplate: React.FC<ClassicTemplateProps> = ({ data, certificate }) 
         )}
       </div>
 
-      <div className="certificate-footer flex flex-col items-center mt-10">
+      <div className="certificate-footer flex flex-col items-center mt-6">
         <div className="w-full flex justify-between items-center gap-4">
           <div className="certificate-signature text-center flex-1">
             <div className="signature-line w-24 border-t border-gray-400 mx-auto"></div>
@@ -107,8 +107,8 @@ const ClassicTemplate: React.FC<ClassicTemplateProps> = ({ data, certificate }) 
       </div>
 
       {certificate && (
-        <div className="certificate-verification-info mt-6 pt-4 border-t border-gray-200 text-center">
-          <p className="text-xs text-gray-500">
+        <div className="certificate-verification-info mt-4 pt-3 border-t border-gray-200 text-center">
+          <p className="text-xs text-gray-500 break-all">
             Scan the QR code or verify online using the IPFS hash: <span className="font-mono">{certificate.ipfsHash}</span>
           </p>
         </div>

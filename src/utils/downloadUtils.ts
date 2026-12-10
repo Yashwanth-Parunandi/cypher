@@ -42,12 +42,31 @@ export const generateCertificatePDFBlob = async (
     clone.style.zIndex = '-9999';
     clone.style.pointerEvents = 'none';
     clone.style.width = '1120px';
+    clone.style.height = 'auto';
     clone.style.minHeight = '792px';
     clone.style.backgroundColor = '#ffffff';
     clone.style.padding = '24px';
     clone.style.boxSizing = 'border-box';
     clone.style.overflow = 'visible';
     clone.style.display = 'block';
+
+    // Ensure template containers expand cleanly and gradient-text renders as solid text in html2canvas
+    clone.querySelectorAll('.certificate-template').forEach((el) => {
+      const htmlEl = el as HTMLElement;
+      htmlEl.style.height = 'auto';
+      htmlEl.style.maxWidth = '100%';
+      htmlEl.style.overflow = 'visible';
+    });
+
+    clone.querySelectorAll('.gradient-text').forEach((el) => {
+      const htmlEl = el as HTMLElement;
+      htmlEl.style.background = 'none';
+      htmlEl.style.backgroundImage = 'none';
+      htmlEl.style.webkitBackgroundClip = 'border-box';
+      htmlEl.style.backgroundClip = 'border-box';
+      htmlEl.style.webkitTextFillColor = '#4f46e5';
+      htmlEl.style.color = '#4f46e5';
+    });
 
     const styleElement = document.createElement('style');
     styleElement.textContent = `

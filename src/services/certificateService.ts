@@ -29,6 +29,33 @@ const USERS_COLLECTION = 'users';
 const CERTIFICATE_OWNER_FIELDS = ['issuedBy', 'issuerId', 'creatorId', 'ownerId', 'userId'] as const;
 const CERTIFICATE_LOOKUP_TIMEOUT_MS = 5_000;
 const CERTIFICATE_PERSIST_TIMEOUT_MS = 10_000;
+const LOCAL_CERT_CACHE_KEY = 'cypher_certificates_cache_v1';
+
+function readLocalCertificateCache(): FirestoreCertificateRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(LOCAL_CERT_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalCertificateCache(certificate: FirestoreCertificateRecord): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const existing = readLocalCertificateCache();
+    const filtered = existing.filter(
+      (item) => item.id !== certificate.id && (!certificate.ipfsHash || item.ipfsHash !== certificate.ipfsHash)
+    );
+    filtered.unshift(certificate);
+    window.localStorage.setItem(LOCAL_CERT_CACHE_KEY, JSON.stringify(filtered.slice(0, 200)));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 async function withTimeout<T>(
   promise: Promise<T>,
@@ -106,7 +133,7 @@ function normalizeCertificateRecord(data: DocumentData, fallbackId: string): Fir
     universityOrderDate: data.universityOrderDate ? safeString(data.universityOrderDate) : undefined,
     assignedDate,
     duration: typeof data.duration === 'undefined' ? undefined : safeString(data.duration),
-    recipientEmail: safeString(data.recipientEmail),
+    recipientEmail: safeString(data.recipientEmail ?? data.email).trim().toLowerCase(),
     templateType: data.templateType || 'classic',
     ipfsHash: normalizedHash?.raw ?? safeString(data.ipfsHash ?? ipfsSource),
     pdfIpfsHash: normalizedPdfHash?.raw,
@@ -117,9 +144,13 @@ function normalizeCertificateRecord(data: DocumentData, fallbackId: string): Fir
       ? ethers.utils.solidityKeccak256(['string'], [normalizedHash.raw])
       : undefined,
     issuedBy: safeString(data.issuedBy ?? data.issuerId ?? data.ownerId ?? data.creatorId ?? data.userId),
+    issuedByEmail: data.issuedByEmail ? safeString(data.issuedByEmail).trim().toLowerCase() : undefined,
+    issuerName: data.issuerName ? safeString(data.issuerName) : undefined,
     issuedOn,
     expiresOn: typeof data.expiresOn !== 'undefined' && data.expiresOn ? toIsoString(data.expiresOn, '') : undefined,
     blockchainValid: typeof data.blockchainValid === 'boolean' ? data.blockchainValid : undefined,
+    onChainError: data.onChainError ? safeString(data.onChainError) : undefined,
+    txHash: data.txHash ? safeString(data.txHash) : undefined,
     revoked: Boolean(data.revoked),
     revokedAt: data.revokedAt ? toIsoString(data.revokedAt, '') : undefined,
     ipfsCid: normalizedHash?.raw,
@@ -142,16 +173,23 @@ function uniqCertificates(certificates: FirestoreCertificateRecord[]): Firestore
 }
 
 async function upsertCertificateRecord(certificate: FirestoreCertificateRecord): Promise<void> {
-  if (!db) return;
   const { raw } = normalizeIPFSHash(certificate.ipfsHash);
+  const normalizedRecord: FirestoreCertificateRecord = {
+    ...certificate,
+    recipientEmail: certificate.recipientEmail ? certificate.recipientEmail.trim().toLowerCase() : '',
+    issuedByEmail: certificate.issuedByEmail ? certificate.issuedByEmail.trim().toLowerCase() : undefined,
+    ipfsHash: raw,
+    ipfsCid: raw,
+    ipfsUri: `ipfs://${raw}`,
+  };
+  writeLocalCertificateCache(normalizedRecord);
+
+  if (!db) return;
   const certDocRef = doc(db, CERTIFICATES_COLLECTION, certificate.id);
 
   const sanitized = Object.fromEntries(
     Object.entries({
-      ...certificate,
-      ipfsHash: raw,
-      ipfsCid: raw,
-      ipfsUri: `ipfs://${raw}`,
+      ...normalizedRecord,
       updatedAt: new Date().toISOString(),
     }).filter(([, value]) => typeof value !== 'undefined')
   );
@@ -177,26 +215,47 @@ async function upsertUserCertificateIndex(currentUser: User, certificateId: stri
   );
 }
 
-async function fetchCertificatesByOwnerField(userId: string): Promise<FirestoreCertificateRecord[]> {
-  if (!db) return [];
+async function fetchCertificatesByOwnerField(userId: string, userEmail?: string): Promise<FirestoreCertificateRecord[]> {
+  const normalizedEmail = userEmail ? userEmail.trim().toLowerCase() : '';
+  const localMatches = readLocalCertificateCache().filter(
+    (c) => c.issuedBy === userId || (normalizedEmail && c.issuedByEmail?.toLowerCase() === normalizedEmail)
+  );
+
+  if (!db) return uniqCertificates(localMatches);
+
+  const ownerQueries = [
+    ...CERTIFICATE_OWNER_FIELDS.map((field) =>
+      query(collection(db, CERTIFICATES_COLLECTION), where(field, '==', userId))
+    ),
+    ...(normalizedEmail
+      ? [
+          query(collection(db, CERTIFICATES_COLLECTION), where('issuedByEmail', '==', normalizedEmail)),
+          query(collection(db, CERTIFICATES_COLLECTION), where('issuedBy', '==', normalizedEmail)),
+        ]
+      : []),
+  ];
+
   const queryResults = await Promise.all(
-    CERTIFICATE_OWNER_FIELDS.map((field) =>
-      getDocs(query(collection(db, CERTIFICATES_COLLECTION), where(field, '==', userId))).then(
+    ownerQueries.map((q, idx) =>
+      getDocs(q).then(
         (snapshot) => snapshot,
         (error: unknown) => {
-          console.warn(`Certificate owner query failed for ${field}:`, error);
+          console.warn(`Certificate owner query #${idx} failed:`, error);
           return null;
         }
       )
     )
   );
 
-  const certificates = queryResults.flatMap((snapshot) => {
-    if (!snapshot) return [];
-    return snapshot.docs.map((certificateDoc) =>
-      normalizeCertificateRecord(certificateDoc.data(), certificateDoc.id)
-    );
-  });
+  const certificates: FirestoreCertificateRecord[] = [
+    ...localMatches,
+    ...queryResults.flatMap((snapshot) => {
+      if (!snapshot) return [];
+      return snapshot.docs.map((certificateDoc) =>
+        normalizeCertificateRecord(certificateDoc.data(), certificateDoc.id)
+      );
+    }),
+  ];
 
   let userSnapshot;
   let userIndexError: unknown;
@@ -235,11 +294,39 @@ async function fetchCertificatesByOwnerField(userId: string): Promise<FirestoreC
     ));
   }
 
+  // Fallback scan in case legacy records used different casing or unindexed fields
+  if (certificates.length === 0) {
+    try {
+      const allSnap = await getDocs(collection(db, CERTIFICATES_COLLECTION));
+      allSnap.docs.forEach((d) => {
+        const record = normalizeCertificateRecord(d.data(), d.id);
+        const raw = d.data();
+        const ownerCandidates = [
+          record.issuedBy,
+          record.issuedByEmail,
+          raw.issuerId,
+          raw.creatorId,
+          raw.ownerId,
+          raw.userId,
+        ]
+          .filter((v): v is string => typeof v === 'string')
+          .map((v) => v.trim().toLowerCase());
+        if (
+          ownerCandidates.includes(userId.toLowerCase()) ||
+          (normalizedEmail && ownerCandidates.includes(normalizedEmail))
+        ) {
+          certificates.push(record);
+        }
+      });
+    } catch (scanErr) {
+      console.warn('Fallback issuer certificate scan failed:', scanErr);
+    }
+  }
+
   if (
     certificates.length === 0 &&
-    (queryResults.every((snapshot) => snapshot === null) ||
-      userIndexError ||
-      indexedCertificateReadFailed)
+    queryResults.every((snapshot) => snapshot === null) &&
+    (userIndexError || indexedCertificateReadFailed)
   ) {
     throw new Error('Unable to read issuer certificates from Firestore. Check your access and try again.');
   }
@@ -248,7 +335,7 @@ async function fetchCertificatesByOwnerField(userId: string): Promise<FirestoreC
 }
 
 /**
- * Hydrates certificates with true on-chain verification state.
+ * Hydrates certificates with true on-chain verification state without dropping unverified records.
  */
 async function hydrateBlockchainStatus(certificates: FirestoreCertificateRecord[]): Promise<FirestoreCertificateRecord[]> {
   const hydrated = await Promise.all(
@@ -257,7 +344,11 @@ async function hydrateBlockchainStatus(certificates: FirestoreCertificateRecord[
         if (!certificate.ipfsHash) {
           return { ...certificate, blockchainValid: false };
         }
-        const onChainValid = await validateCertificateOnChain(certificate.ipfsHash);
+        const onChainValid = await withTimeout(
+          validateCertificateOnChain(certificate.ipfsHash),
+          4_000,
+          'On-chain status check timed out.'
+        );
         return {
           ...certificate,
           blockchainValid: onChainValid,
@@ -374,9 +465,11 @@ export const generateCertificate = async (
     ...(universityOrderDate ? { universityOrderDate } : {}),
     assignedDate,
     duration: data.duration,
-    recipientEmail: data.recipientEmail.trim(),
+    recipientEmail: data.recipientEmail.trim().toLowerCase(),
     templateType: data.templateType || 'classic',
     issuedBy: currentUser.id,
+    issuedByEmail: currentUser.email?.trim().toLowerCase(),
+    issuerName: currentUser.fullName,
     issuedOn,
     expiresOn,
   };
@@ -431,6 +524,7 @@ export const generateCertificate = async (
     const recipientName = `${data.firstName.trim()} ${data.lastName.trim()}`;
     let blockchainTxHash = '';
     let blockchainSuccess = false;
+    let onChainError: string | undefined;
 
     try {
       blockchainTxHash = await issueCertificateOnChain(recipientName, data.certifiedFor.trim(), rawCid, {
@@ -445,12 +539,14 @@ export const generateCertificate = async (
       blockchainSuccess = true;
     } catch (blockchainError: any) {
       console.error('Blockchain certificate issuance failed:', blockchainError);
-      throw new Error(`Blockchain registration failed: ${blockchainError.message || 'Smart contract rejected transaction'}`);
+      onChainError = blockchainError?.message || 'Smart contract rejected transaction';
+      blockchainSuccess = false;
     }
 
-    // 4. Construct Certificate entity
+    // 4. Construct Certificate entity (persisted even if on-chain minting is pending/unverified)
     const certificate: Certificate = {
       ...data,
+      recipientEmail: data.recipientEmail.trim().toLowerCase(),
       college,
       department,
       universityOrderNumber,
@@ -461,18 +557,22 @@ export const generateCertificate = async (
       pdfIpfsUri,
       certificateIdOnChain,
       issuedBy: currentUser.id,
+      issuedByEmail: currentUser.email?.trim().toLowerCase(),
+      issuerName: currentUser.fullName,
       issuedOn,
       expiresOn,
       templateType: data.templateType || 'classic',
       ipfsCid: rawCid,
       ipfsUri: prefixedCid,
       blockchainValid: blockchainSuccess,
-      txHash: blockchainTxHash,
+      ...(onChainError ? { onChainError } : {}),
+      ...(blockchainTxHash ? { txHash: blockchainTxHash } : {}),
       revoked: false,
       assignedDate,
     };
 
-    // 5. Save to Firestore
+    // 5. Save to local cache & Firestore catalog
+    writeLocalCertificateCache(certificate as FirestoreCertificateRecord);
     if (db) {
       try {
         await withTimeout(
@@ -650,30 +750,80 @@ export const revokeCertificate = async (
 };
 
 /**
- * Get certificates received by a user (recipient matching user's email).
+ * Get certificates received by a user (recipient matching user's email, case-insensitive).
  */
 export const getReceivedCertificates = async (recipientEmail: string): Promise<Certificate[]> => {
-  if (!db || !recipientEmail) return [];
-  try {
-    const q = query(
-      collection(db, CERTIFICATES_COLLECTION),
-      where('recipientEmail', '==', recipientEmail.trim().toLowerCase())
+  if (!recipientEmail || !recipientEmail.trim()) return [];
+  const trimmedEmail = recipientEmail.trim();
+  const normalizedEmail = trimmedEmail.toLowerCase();
+
+  const localMatches = readLocalCertificateCache().filter(
+    (c) => (c.recipientEmail || '').trim().toLowerCase() === normalizedEmail
+  );
+
+  if (!db) {
+    return (await hydrateBlockchainStatus(uniqCertificates(localMatches))).sort(
+      (a, b) => new Date(b.issuedOn).getTime() - new Date(a.issuedOn).getTime()
     );
-    const snapshot = await getDocs(q);
-    const certs = snapshot.docs.map((d) => normalizeCertificateRecord(d.data(), d.id));
-    return await hydrateBlockchainStatus(certs);
+  }
+
+  try {
+    const emailQueries = [
+      query(collection(db, CERTIFICATES_COLLECTION), where('recipientEmail', '==', normalizedEmail)),
+      ...(trimmedEmail !== normalizedEmail
+        ? [query(collection(db, CERTIFICATES_COLLECTION), where('recipientEmail', '==', trimmedEmail))]
+        : []),
+    ];
+
+    const snapshots = await Promise.all(
+      emailQueries.map((q) =>
+        getDocs(q).then(
+          (snap) => snap,
+          (err) => {
+            console.warn('Recipient email query failed:', err);
+            return null;
+          }
+        )
+      )
+    );
+
+    const certs: FirestoreCertificateRecord[] = [
+      ...localMatches,
+      ...snapshots.flatMap((snap) =>
+        snap ? snap.docs.map((d) => normalizeCertificateRecord(d.data(), d.id)) : []
+      ),
+    ];
+
+    // Fallback scan for legacy/mixed-case recipientEmail or email fields
+    if (certs.length === 0) {
+      try {
+        const allSnap = await getDocs(collection(db, CERTIFICATES_COLLECTION));
+        allSnap.docs.forEach((d) => {
+          const data = d.data();
+          const candidate = safeString(data.recipientEmail ?? data.email).trim().toLowerCase();
+          if (candidate === normalizedEmail) {
+            certs.push(normalizeCertificateRecord(data, d.id));
+          }
+        });
+      } catch (scanErr) {
+        console.warn('Fallback recipient certificate scan failed:', scanErr);
+      }
+    }
+
+    const hydrated = await hydrateBlockchainStatus(uniqCertificates(certs));
+    return hydrated.sort((a, b) => new Date(b.issuedOn).getTime() - new Date(a.issuedOn).getTime());
   } catch (err) {
     console.warn('Error fetching received certificates:', err);
-    return [];
+    return localMatches;
   }
 };
 
 /**
- * Get all certificates created or owned by a user.
+ * Get all certificates created or owned by a user (including unverified/pending certificates).
  */
-export const getUserCertificates = async (userId: string): Promise<Certificate[]> => {
+export const getUserCertificates = async (userId: string, userEmail?: string): Promise<Certificate[]> => {
   try {
-    const ownedCertificates = await fetchCertificatesByOwnerField(userId);
+    const ownedCertificates = await fetchCertificatesByOwnerField(userId, userEmail);
     const withBlockchainStatus = await hydrateBlockchainStatus(ownedCertificates);
 
     return withBlockchainStatus.sort((left, right) => {
@@ -695,19 +845,29 @@ export const getUserCertificates = async (userId: string): Promise<Certificate[]
  * Get all certificates in the system (for Admins).
  */
 export const getAllCertificates = async (): Promise<Certificate[]> => {
-  if (!db) return [];
+  const localAll = readLocalCertificateCache();
+  if (!db) {
+    return (await hydrateBlockchainStatus(uniqCertificates(localAll))).sort(
+      (a, b) => new Date(b.issuedOn).getTime() - new Date(a.issuedOn).getTime()
+    );
+  }
   try {
     const querySnapshot = await getDocs(collection(db, CERTIFICATES_COLLECTION));
-    const all = querySnapshot.docs.map((d) => normalizeCertificateRecord(d.data(), d.id));
-    return await hydrateBlockchainStatus(all);
+    const all = uniqCertificates([
+      ...localAll,
+      ...querySnapshot.docs.map((d) => normalizeCertificateRecord(d.data(), d.id)),
+    ]);
+    const hydrated = await hydrateBlockchainStatus(all);
+    return hydrated.sort((a, b) => new Date(b.issuedOn).getTime() - new Date(a.issuedOn).getTime());
   } catch (error) {
     console.error('Error getting all certificates:', error);
-    return [];
+    return localAll;
   }
 };
 
 export const getCertificateById = async (id: string): Promise<Certificate | undefined> => {
-  if (!db) return undefined;
+  const localMatch = readLocalCertificateCache().find((c) => c.id === id || c.ipfsHash === id);
+  if (!db) return localMatch;
   try {
     const directDoc = await getDoc(doc(db, CERTIFICATES_COLLECTION, id));
     if (directDoc.exists()) {
@@ -716,25 +876,32 @@ export const getCertificateById = async (id: string): Promise<Certificate | unde
 
     const q = query(collection(db, CERTIFICATES_COLLECTION), where('id', '==', id));
     const querySnapshot = await getDocs(q);
-    return querySnapshot.docs[0] ? normalizeCertificateRecord(querySnapshot.docs[0].data(), querySnapshot.docs[0].id) : undefined;
+    if (querySnapshot.docs[0]) {
+      return normalizeCertificateRecord(querySnapshot.docs[0].data(), querySnapshot.docs[0].id);
+    }
+
+    // Also allow lookup by IPFS hash if an IPFS CID was passed as the route param
+    const byHash = await getCertificateByHash(id);
+    return byHash || localMatch;
   } catch (error) {
     console.error('Error getting certificate by ID:', error);
-    return undefined;
+    return localMatch;
   }
 };
 
 export const getCertificateByHash = async (hash: string): Promise<Certificate | undefined> => {
-  if (!db) return undefined;
+  const { raw } = normalizeIPFSHash(hash);
+  const localMatch = readLocalCertificateCache().find((c) => c.ipfsHash === raw);
+  if (!db) return localMatch;
   try {
-    const { raw } = normalizeIPFSHash(hash);
     const q = query(collection(db, CERTIFICATES_COLLECTION), where('ipfsHash', '==', raw));
     const querySnapshot = await getDocs(q);
     if (querySnapshot.docs.length > 0) {
       return normalizeCertificateRecord(querySnapshot.docs[0].data(), querySnapshot.docs[0].id);
     }
-    return undefined;
+    return localMatch;
   } catch (error) {
     console.error('Error getting certificate by hash:', error);
-    return undefined;
+    return localMatch;
   }
 };

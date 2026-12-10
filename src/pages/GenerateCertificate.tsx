@@ -119,10 +119,20 @@ const GenerateCertificate = () => {
 
       setCertificate(generatedCertificate);
 
-      toast({
-        title: 'Certificate Minted Successfully',
-        description: `Tx: ${generatedCertificate.txHash ? generatedCertificate.txHash.slice(0, 10) + '...' : 'Recorded'}`,
-      });
+      if (generatedCertificate.blockchainValid) {
+        toast({
+          title: 'Certificate Minted Successfully',
+          description: `Tx: ${generatedCertificate.txHash ? generatedCertificate.txHash.slice(0, 10) + '...' : 'Recorded'}`,
+        });
+      } else {
+        toast({
+          title: 'Saved to Catalog (Pending On-Chain)',
+          description: generatedCertificate.onChainError
+            ? `IPFS & Catalog saved, but on-chain minting failed: ${generatedCertificate.onChainError}`
+            : 'IPFS & Catalog saved as Off-Chain / Pending.',
+          variant: 'destructive',
+        });
+      }
     } catch (error: unknown) {
       console.error('Generation Error:', error);
       toast({
@@ -153,12 +163,27 @@ const GenerateCertificate = () => {
         </header>
 
         {certificate && (
-          <div className="mb-8 p-4 bg-green-50 border border-green-200 rounded-xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 animate-in fade-in">
+          <div className={`mb-8 p-4 rounded-xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 animate-in fade-in border ${
+            certificate.blockchainValid
+              ? 'bg-green-50 border-green-200'
+              : 'bg-amber-50 border-amber-200'
+          }`}>
             <div className="flex items-center gap-3">
-              <CheckCircle2 className="h-6 w-6 text-green-600 flex-shrink-0" />
+              {certificate.blockchainValid ? (
+                <CheckCircle2 className="h-6 w-6 text-green-600 flex-shrink-0" />
+              ) : (
+                <ShieldAlert className="h-6 w-6 text-amber-600 flex-shrink-0" />
+              )}
               <div className="space-y-0.5">
-                <h4 className="font-semibold text-green-900 text-sm">Certificate Successfully Issued!</h4>
-                <p className="text-xs text-green-700">
+                <h4 className={`font-semibold text-sm ${certificate.blockchainValid ? 'text-green-900' : 'text-amber-900'}`}>
+                  {certificate.blockchainValid
+                    ? 'Certificate Successfully Issued!'
+                    : 'Saved to Catalog (Off-Chain / Pending Verification)'}
+                </h4>
+                {!certificate.blockchainValid && certificate.onChainError && (
+                  <p className="text-xs text-amber-800">{certificate.onChainError}</p>
+                )}
+                <p className={`text-xs ${certificate.blockchainValid ? 'text-green-700' : 'text-amber-700'}`}>
                   Metadata IPFS CID: <span className="font-mono">{certificate.ipfsHash}</span>
                 </p>
                 {certificate.pdfIpfsHash && (

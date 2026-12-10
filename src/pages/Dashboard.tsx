@@ -43,6 +43,8 @@ const Dashboard = () => {
   const [certificates, setCertificates] = useState<Certificate[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'verified' | 'pending' | 'revoked'>('all');
+  const [refreshTick, setRefreshTick] = useState(0);
   const [selectedCertificate, setSelectedCertificate] = useState<Certificate | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [showPreviewModal, setShowPreviewModal] = useState(false);
@@ -66,8 +68,8 @@ const Dashboard = () => {
           // Admins can see all certificates across the system
           certs = await getAllCertificates();
         } else {
-          // Issuers see certificates they generated
-          certs = await getUserCertificates(user.id);
+          // Issuers see all certificates they generated (including pending/unverified)
+          certs = await getUserCertificates(user.id, user.email);
         }
 
         if (!isCancelled) {
@@ -99,7 +101,7 @@ const Dashboard = () => {
     return () => {
       isCancelled = true;
     };
-  }, [user]);
+  }, [user, refreshTick]);
 
   const handleCopyHash = async (hash: string) => {
     try {
@@ -154,13 +156,21 @@ const Dashboard = () => {
   };
 
   const filteredCertificates = certificates.filter((cert) => {
+    const isRevoked = Boolean(cert.revoked);
+    const isVerified = Boolean(cert.blockchainValid) && !isRevoked;
+
+    if (statusFilter === 'verified' && !isVerified) return false;
+    if (statusFilter === 'pending' && (isVerified || isRevoked)) return false;
+    if (statusFilter === 'revoked' && !isRevoked) return false;
+
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
     const name = `${cert.firstName} ${cert.lastName}`.toLowerCase();
     const course = (cert.certifiedFor || '').toLowerCase();
     const org = (cert.organization || '').toLowerCase();
     const hash = (cert.ipfsHash || '').toLowerCase();
-    return name.includes(q) || course.includes(q) || org.includes(q) || hash.includes(q);
+    const email = (cert.recipientEmail || '').toLowerCase();
+    return name.includes(q) || course.includes(q) || org.includes(q) || hash.includes(q) || email.includes(q);
   });
 
   return (
@@ -268,14 +278,41 @@ const Dashboard = () => {
               </p>
             </div>
 
-            <div className="w-full sm:w-72 relative">
-              <Search className="absolute left-3 top-2.5 h-4 w-4 text-gray-400" />
-              <Input
-                placeholder="Search recipient, course, org..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-9 h-9 text-sm"
-              />
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg text-xs">
+                {(['all', 'verified', 'pending', 'revoked'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setStatusFilter(tab)}
+                    className={`px-2.5 py-1 rounded-md font-medium capitalize transition-colors ${
+                      statusFilter === tab
+                        ? 'bg-white text-indigo-700 shadow-sm'
+                        : 'text-gray-600 hover:text-gray-900'
+                    }`}
+                  >
+                    {tab === 'pending' ? 'Unverified' : tab}
+                  </button>
+                ))}
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setRefreshTick((t) => t + 1)}
+                disabled={loading}
+                className="h-9 text-xs"
+              >
+                Refresh
+              </Button>
+              <div className="w-full sm:w-64 relative">
+                <Search className="absolute left-3 top-2.5 h-4 w-4 text-gray-400" />
+                <Input
+                  placeholder="Search recipient, course, org..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="pl-9 h-9 text-sm"
+                />
+              </div>
             </div>
           </div>
 
@@ -295,9 +332,13 @@ const Dashboard = () => {
                     <CardContent className="p-4 sm:p-5 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
                       <div className="space-y-1.5 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="font-semibold text-gray-900 text-base">
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/certificate/${cert.id}`)}
+                            className="font-semibold text-gray-900 hover:text-indigo-700 text-base text-left transition-colors"
+                          >
                             {cert.firstName} {cert.lastName}
-                          </h3>
+                          </button>
                           <Badge variant="outline" className="text-xs bg-slate-50">
                             {cert.organization}
                           </Badge>
@@ -348,6 +389,17 @@ const Dashboard = () => {
                           <Eye className="h-3.5 w-3.5" />
                           Preview
                         </Button>
+                        {cert.ipfsHash && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => navigate(`/validate?hash=${cert.ipfsHash}`)}
+                            className="h-8 text-xs flex items-center gap-1"
+                          >
+                            <ShieldCheck className="h-3.5 w-3.5" />
+                            Verify
+                          </Button>
+                        )}
                         <Button
                           size="sm"
                           onClick={() => navigate(`/certificate/${cert.id}`)}

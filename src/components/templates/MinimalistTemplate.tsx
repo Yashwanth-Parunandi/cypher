@@ -80,7 +80,7 @@ const MinimalistTemplate: React.FC<MinimalistTemplateProps> = ({ data, certifica
         </div>
       </div>
 
-      <div className="certificate-footer mt-12 flex items-end justify-between gap-6">
+      <div className="certificate-footer mt-8 flex items-end justify-between gap-6">
         <div className="certificate-signature text-center flex-1">
           <div className="signature-line w-24 h-px bg-gray-300 mx-auto mb-2"></div>
           <p className="certificate-signature-label text-xs uppercase tracking-wide text-gray-500">Issuer Signature</p>
@@ -97,14 +97,16 @@ const MinimalistTemplate: React.FC<MinimalistTemplateProps> = ({ data, certifica
       </div>
 
       {certificate && (
-        <div className="certificate-verification-info mt-8 pt-2 text-center">
+        <div className="certificate-verification-info mt-5 pt-2 text-center">
           <div className="certificate-verification inline-flex items-center space-x-1 text-xs text-gray-500">
             <span className="h-2 w-2 rounded-full bg-green-400"></span>
             <span>Blockchain Verified</span>
-            {certificate.ipfsHash && (
-              <span className="font-mono ml-2">{certificate.ipfsHash.substring(0, 8)}</span>
-            )}
           </div>
+          {certificate.ipfsHash && (
+            <p className="text-xs text-gray-500 mt-1 break-all">
+              Scan QR or verify via IPFS CID: <span className="font-mono">{certificate.ipfsHash}</span>
+            </p>
+          )}
         </div>
       )}
     </div>

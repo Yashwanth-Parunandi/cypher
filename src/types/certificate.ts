@@ -23,9 +23,12 @@ export interface Certificate extends CertificateData {
   pdfIpfsUri?: string;
   certificateIdOnChain?: string;
   issuedBy: string;
+  issuedByEmail?: string;
+  issuerName?: string;
   issuedOn: string;
   expiresOn?: string;
   blockchainValid?: boolean;
+  onChainError?: string;
   legacySource?: string;
   txHash?: string;
   ipfsCid?: string;
