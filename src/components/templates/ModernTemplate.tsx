@@ -99,7 +99,7 @@ const ModernTemplate: React.FC<ModernTemplateProps> = ({ data, certificate }) =>
         </div>
 
         <div className="flex-1 flex justify-center">
-          <CertificateQRCode ipfsHash={certificate?.ipfsHash} size={76} />
+          <CertificateQRCode ipfsHash={certificate?.ipfsHash} encryptionKey={certificate?.encryptionKey} size={76} />
         </div>
       </div>
 

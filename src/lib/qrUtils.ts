@@ -4,13 +4,16 @@ import { normalizeIPFSHash } from '@/lib/ipfs';
 
 /**
  * Build the public verification URL encoded inside certificate QR codes.
+ * When an AES-256-GCM key is provided, it is placed in the URL #fragment so it
+ * is never transmitted to HTTP servers.
  */
-export function buildCertificateVerificationUrl(ipfsHash: string): string {
+export function buildCertificateVerificationUrl(ipfsHash: string, encryptionKey?: string): string {
   const { raw } = normalizeIPFSHash(ipfsHash);
   const origin = typeof window !== 'undefined' && window.location?.origin
     ? window.location.origin
     : '';
-  return origin ? `${origin}/validate?hash=${encodeURIComponent(raw)}` : raw;
+  const fragment = encryptionKey ? `#key=${encodeURIComponent(encryptionKey)}` : '';
+  return origin ? `${origin}/validate?hash=${encodeURIComponent(raw)}${fragment}` : raw;
 }
 
 /**
@@ -29,12 +32,16 @@ export async function generateQRCodeDataUrl(value: string, size = 180): Promise<
   });
 }
 
+export interface ExtractedQRPayload {
+  hash: string;
+  encryptionKey?: string;
+}
+
 /**
- * Extract a normalized IPFS CID / certificate hash from a scanned QR payload.
- * Supports full verification URLs, gateway URLs, ipfs:// URIs, JSON payloads,
- * or raw CID strings.
+ * Extract both normalized IPFS CID and optional AES-256-GCM decryption key
+ * (from URL #key=... fragment or JSON payload) from a scanned QR string.
  */
-export function extractCertificateHashFromQR(rawText: string): string {
+export function extractCertificatePayloadFromQR(rawText: string): ExtractedQRPayload {
   const trimmed = (rawText || '').trim();
   if (!trimmed) {
     throw new Error('QR code did not contain any text.');
@@ -46,28 +53,48 @@ export function extractCertificateHashFromQR(rawText: string): string {
       const parsed = JSON.parse(trimmed);
       const candidate = parsed?.ipfsHash || parsed?.cid || parsed?.hash;
       if (typeof candidate === 'string' && candidate.trim()) {
-        return normalizeIPFSHash(candidate).raw;
+        return {
+          hash: normalizeIPFSHash(candidate).raw,
+          encryptionKey: typeof parsed?.key === 'string' ? parsed.key.trim() : undefined,
+        };
       }
     } catch {
       // Fall through to URL / raw hash parsing
     }
   }
 
-  // 2. Try URL (?hash=... or ?cid=... or /ipfs/...)
+  // 2. Try URL (?hash=... or ?cid=... and optional #key=...)
   if (/^https?:\/\//i.test(trimmed)) {
     try {
       const url = new URL(trimmed);
       const paramHash = url.searchParams.get('hash') || url.searchParams.get('cid');
+      let encryptionKey: string | undefined;
+      if (url.hash && url.hash.includes('key=')) {
+        const fragParams = new URLSearchParams(url.hash.replace(/^#/, ''));
+        const k = fragParams.get('key');
+        if (k) encryptionKey = k;
+      }
       if (paramHash && paramHash.trim()) {
-        return normalizeIPFSHash(paramHash).raw;
+        return {
+          hash: normalizeIPFSHash(paramHash).raw,
+          encryptionKey,
+        };
       }
     } catch {
       // Fall through
     }
   }
 
-  // 3. Fall back to normalizeIPFSHash (handles ipfs://, /ipfs/, gateway URLs, or raw CID)
-  return normalizeIPFSHash(trimmed).raw;
+  return { hash: normalizeIPFSHash(trimmed).raw };
+}
+
+/**
+ * Extract a normalized IPFS CID / certificate hash from a scanned QR payload.
+ * Supports full verification URLs, gateway URLs, ipfs:// URIs, JSON payloads,
+ * or raw CID strings.
+ */
+export function extractCertificateHashFromQR(rawText: string): string {
+  return extractCertificatePayloadFromQR(rawText).hash;
 }
 
 function scanCanvasWithJsQR(

@@ -22,13 +22,26 @@ contract CertVault {
         string pdfIpfsHash;
     }
 
+    struct BatchRecord {
+        bytes32 merkleRoot;
+        string batchIpfsCid;
+        uint256 count;
+        uint256 issuedOn;
+        address issuer;
+    }
+
     address public owner;
     mapping(address => bool) public isAdmin;
 
     mapping(bytes32 => Certificate) public certificates;
     mapping(bytes32 => AcademicDetails) public academicDetails;
     mapping(bytes32 => bool) public isValidIPFS;
+    mapping(bytes32 => bool) public isDuplicateKeyIssued;
     bytes32[] public certificateIds;
+
+    mapping(bytes32 => BatchRecord) public batchRecords;
+    mapping(bytes32 => bool) public isBatchRootIssued;
+    bytes32[] public batchRoots;
 
     event CertificateIssued(string ipfsHash, string recipientName, string courseName, uint256 issuedOn, address indexed issuer);
     event AcademicCertificateIssued(
@@ -39,6 +52,13 @@ contract CertVault {
         string department,
         string universityOrderNumber,
         string universityOrderDate,
+        address indexed issuer
+    );
+    event BatchIssued(
+        bytes32 indexed merkleRoot,
+        string batchIpfsCid,
+        uint256 count,
+        uint256 issuedOn,
         address indexed issuer
     );
     event CertificateRevoked(string ipfsHash, uint256 revokedAt, address indexed revokedBy);
@@ -124,7 +144,8 @@ contract CertVault {
     function _storeCertificate(
         string memory _recipientName,
         string memory _courseName,
-        string memory _ipfsHash
+        string memory _ipfsHash,
+        string memory _universityOrderNumber
     ) internal returns (bytes32 key, string memory normalizedHash) {
         require(bytes(_recipientName).length > 0, "Invalid recipient");
         require(bytes(_courseName).length > 0, "Invalid course");
@@ -132,6 +153,10 @@ contract CertVault {
         normalizedHash = _normalizeIPFSHash(_ipfsHash);
         key = keccak256(abi.encodePacked(normalizedHash));
         require(certificates[key].issuedOn == 0, "Certificate already issued");
+
+        bytes32 dupKey = keccak256(abi.encodePacked(_recipientName, _courseName, _universityOrderNumber));
+        require(!isDuplicateKeyIssued[dupKey], "Duplicate certificate for recipient/course/order");
+        isDuplicateKeyIssued[dupKey] = true;
 
         certificates[key] = Certificate({
             recipientName: _recipientName,
@@ -152,7 +177,7 @@ contract CertVault {
         string memory _courseName,
         string memory _ipfsHash
     ) external onlyAdmin {
-        _storeCertificate(_recipientName, _courseName, _ipfsHash);
+        _storeCertificate(_recipientName, _courseName, _ipfsHash, "");
     }
 
     function issueAcademicCertificate(
@@ -165,7 +190,12 @@ contract CertVault {
         string memory _universityOrderDate,
         string memory _pdfIpfsHash
     ) external onlyAdmin returns (bytes32) {
-        (bytes32 key, string memory normalizedHash) = _storeCertificate(_recipientName, _courseName, _ipfsHash);
+        (bytes32 key, string memory normalizedHash) = _storeCertificate(
+            _recipientName,
+            _courseName,
+            _ipfsHash,
+            _universityOrderNumber
+        );
         string memory normalizedPdfHash = bytes(_pdfIpfsHash).length > 0 ? _normalizeIPFSHash(_pdfIpfsHash) : "";
 
         academicDetails[key] = AcademicDetails({
@@ -236,5 +266,64 @@ contract CertVault {
 
     function getCertificateCount() public view returns (uint256) {
         return certificateIds.length;
+    }
+
+    function isCertificateDuplicate(
+        string memory _recipientName,
+        string memory _courseName,
+        string memory _universityOrderNumber
+    ) public view returns (bool) {
+        bytes32 dupKey = keccak256(abi.encodePacked(_recipientName, _courseName, _universityOrderNumber));
+        return isDuplicateKeyIssued[dupKey];
+    }
+
+    function issueBatchMerkleRoot(
+        bytes32 _merkleRoot,
+        string calldata _batchIpfsCid,
+        uint256 _count
+    ) external onlyAdmin {
+        require(_merkleRoot != bytes32(0), "Invalid Merkle root");
+        require(_count > 0, "Batch count must be positive");
+        require(!isBatchRootIssued[_merkleRoot], "Batch root already issued");
+
+        string memory normalizedCid = bytes(_batchIpfsCid).length > 0 ? _normalizeIPFSHash(_batchIpfsCid) : "";
+        isBatchRootIssued[_merkleRoot] = true;
+        batchRecords[_merkleRoot] = BatchRecord({
+            merkleRoot: _merkleRoot,
+            batchIpfsCid: normalizedCid,
+            count: _count,
+            issuedOn: block.timestamp,
+            issuer: msg.sender
+        });
+        batchRoots.push(_merkleRoot);
+
+        emit BatchIssued(_merkleRoot, normalizedCid, _count, block.timestamp, msg.sender);
+    }
+
+    function verifyBatchProof(
+        bytes32 _merkleRoot,
+        string memory _ipfsHash,
+        bytes32[] calldata _proof
+    ) public view returns (bool) {
+        if (!isBatchRootIssued[_merkleRoot]) {
+            return false;
+        }
+        string memory normalizedHash = _normalizeIPFSHash(_ipfsHash);
+        bytes32 computed = keccak256(abi.encodePacked(normalizedHash));
+
+        for (uint256 i = 0; i < _proof.length; i++) {
+            bytes32 sibling = _proof[i];
+            if (computed <= sibling) {
+                computed = keccak256(abi.encodePacked(computed, sibling));
+            } else {
+                computed = keccak256(abi.encodePacked(sibling, computed));
+            }
+        }
+
+        return computed == _merkleRoot;
+    }
+
+    function getBatchCount() public view returns (uint256) {
+        return batchRoots.length;
     }
 }

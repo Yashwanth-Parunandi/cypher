@@ -1,6 +1,8 @@
 import axios from 'axios';
 import { normalizeIPFSHash } from '@/lib/ipfs';
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000').replace(/\/+$/, '');
+
 const IPFS_GATEWAYS = [
   'https://gateway.pinata.cloud/ipfs/',
   'https://ipfs.io/ipfs/',
@@ -12,9 +14,9 @@ export const uploadToPinata = async (data: any): Promise<string | null> => {
   // 1. Try local secure proxy server first
   try {
     const proxyResponse = await axios.post(
-      'http://localhost:4000/api/pinJSON',
+      `${API_BASE_URL}/api/pinJSON`,
       { data },
-      { timeout: 3500 }
+      { timeout: 10000 }
     );
     if (proxyResponse.data?.hash) {
       return normalizeIPFSHash(proxyResponse.data.hash).raw;
@@ -69,9 +71,9 @@ export const uploadFileToPinata = async (
     proxyFormData.append('file', file, fileName);
 
     const proxyResponse = await axios.post(
-      'http://localhost:4000/api/pinFile',
+      `${API_BASE_URL}/api/pinFile`,
       proxyFormData,
-      { timeout: 15000 }
+      { timeout: 25000 }
     );
     if (proxyResponse.data?.hash) {
       return normalizeIPFSHash(proxyResponse.data.hash).raw;

@@ -87,7 +87,7 @@ const MinimalistTemplate: React.FC<MinimalistTemplateProps> = ({ data, certifica
         </div>
 
         <div className="flex justify-center flex-1">
-          <CertificateQRCode ipfsHash={certificate?.ipfsHash} size={72} />
+          <CertificateQRCode ipfsHash={certificate?.ipfsHash} encryptionKey={certificate?.encryptionKey} size={72} />
         </div>
 
         <div className="certificate-signature text-center flex-1">

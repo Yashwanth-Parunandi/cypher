@@ -10,13 +10,13 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { Camera, Upload, QrCode, AlertCircle, RefreshCw } from 'lucide-react';
-import { decodeQRCodeFromImageFile, extractCertificateHashFromQR } from '@/lib/qrUtils';
+import { decodeQRCodeFromImageFile, extractCertificatePayloadFromQR } from '@/lib/qrUtils';
 
 interface QRScannerModalProps {
   open: boolean;
   initialMode?: 'camera' | 'upload';
   onOpenChange: (open: boolean) => void;
-  onScanSuccess: (extractedHash: string) => void;
+  onScanSuccess: (extractedHash: string, encryptionKey?: string) => void;
 }
 
 const QRScannerModal: React.FC<QRScannerModalProps> = ({
@@ -61,10 +61,10 @@ const QRScannerModal: React.FC<QRScannerModalProps> = ({
 
   const handleDecodedPayload = useCallback(
     (rawPayload: string) => {
-      const hash = extractCertificateHashFromQR(rawPayload);
+      const { hash, encryptionKey } = extractCertificatePayloadFromQR(rawPayload);
       stopCamera();
       onOpenChange(false);
-      onScanSuccess(hash);
+      onScanSuccess(hash, encryptionKey);
     },
     [onOpenChange, onScanSuccess, stopCamera]
   );

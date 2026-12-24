@@ -482,7 +482,7 @@ const CertificateDetail = () => {
 
           <div className="space-y-4 py-2">
             <div className="flex flex-col items-center justify-center p-4 bg-slate-50 rounded-xl border border-slate-200">
-              <CertificateQRCode ipfsHash={certificate.ipfsHash} size={136} />
+              <CertificateQRCode ipfsHash={certificate.ipfsHash} encryptionKey={certificate.encryptionKey} size={136} />
               <p className="text-[11px] text-gray-500 mt-2 text-center">
                 Scan this QR code with any phone or the Cypher QR Scanner to verify on Ethereum.
               </p>

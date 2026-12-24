@@ -116,6 +116,7 @@ export async function issueCertificateOnChain(
           if (
             errMsg.includes('Not authorized') ||
             errMsg.includes('Certificate already issued') ||
+            errMsg.includes('Duplicate certificate') ||
             errMsg.includes('Invalid ')
           ) {
             throw extErr;
@@ -287,4 +288,83 @@ export async function getCertificateFromChain(ipfsHash: string): Promise<any> {
     universityOrderDate: academicData?.universityOrderDate || undefined,
     pdfIpfsHash: academicData?.pdfIpfsHash || undefined,
   };
+}
+
+export async function isCertificateDuplicateOnChain(
+  recipientName: string,
+  courseName: string,
+  universityOrderNumber = ''
+): Promise<boolean> {
+  try {
+    const contract = getReadContract();
+    if (typeof contract.isCertificateDuplicate !== 'function') {
+      return false;
+    }
+    await withTimeout(ensureSepolia(contract.provider), READ_TIMEOUT_MS);
+    return await withTimeout<boolean>(
+      contract.isCertificateDuplicate(recipientName.trim(), courseName.trim(), universityOrderNumber.trim()),
+      READ_TIMEOUT_MS
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function issueBatchMerkleRootOnChain(
+  merkleRoot: string,
+  batchIpfsCid: string,
+  count: number,
+  options: TransactionOptions = {}
+): Promise<string> {
+  const timeoutMs = options.timeoutMs ?? 120000;
+  const provider = getOrCreateProvider();
+  await ensureSepolia(provider);
+
+  const contract = getWriteContract();
+  if (typeof contract.issueBatchMerkleRoot !== 'function') {
+    throw new Error('Deployed CertVault contract does not support Merkle batch issuance. Please redeploy the updated CertVault.sol.');
+  }
+
+  const fromAddress = await contract.signer.getAddress();
+  const normalizedCid = batchIpfsCid ? normalizeIPFSHash(batchIpfsCid).raw : '';
+
+  try {
+    await contract.estimateGas.issueBatchMerkleRoot(merkleRoot, normalizedCid, count, {
+      from: fromAddress,
+    });
+    const tx: ethers.ContractTransaction = await contract.issueBatchMerkleRoot(
+      merkleRoot,
+      normalizedCid,
+      count
+    );
+    const receipt = await withTimeout(tx.wait(0), timeoutMs);
+    if (receipt.status !== 1) {
+      throw new Error('Batch Merkle root transaction failed on-chain.');
+    }
+    return tx.hash;
+  } catch (error: any) {
+    const normalizedErr = normalizeWeb3Error(error);
+    throw new Error(normalizedErr.message);
+  }
+}
+
+export async function verifyBatchProofOnChain(
+  merkleRoot: string,
+  ipfsHash: string,
+  proof: string[]
+): Promise<boolean> {
+  try {
+    const contract = getReadContract();
+    if (typeof contract.verifyBatchProof !== 'function') {
+      return false;
+    }
+    const { raw } = normalizeIPFSHash(ipfsHash);
+    await withTimeout(ensureSepolia(contract.provider), READ_TIMEOUT_MS);
+    return await withTimeout<boolean>(
+      contract.verifyBatchProof(merkleRoot, raw, proof),
+      READ_TIMEOUT_MS
+    );
+  } catch {
+    return false;
+  }
 }
