@@ -16,7 +16,7 @@ export const uploadToPinata = async (data: any): Promise<string | null> => {
     const proxyResponse = await axios.post(
       `${API_BASE_URL}/api/pinJSON`,
       { data },
-      { timeout: 10000 }
+      { timeout: 45000 }
     );
     if (proxyResponse.data?.hash) {
       return normalizeIPFSHash(proxyResponse.data.hash).raw;
@@ -73,7 +73,7 @@ export const uploadFileToPinata = async (
     const proxyResponse = await axios.post(
       `${API_BASE_URL}/api/pinFile`,
       proxyFormData,
-      { timeout: 25000 }
+      { timeout: 45000 }
     );
     if (proxyResponse.data?.hash) {
       return normalizeIPFSHash(proxyResponse.data.hash).raw;
