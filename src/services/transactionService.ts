@@ -148,9 +148,9 @@ export async function issueCertificateOnChain(
         tx = await contract.issueCertificate(recipientName, courseName, hash);
       }
 
-      const receipt = await withTimeout(tx.wait(0), timeoutMs);
+      const receipt = await withTimeout(tx.wait(1), timeoutMs);
 
-      if (receipt.status !== 1) {
+      if (!receipt || receipt.status !== 1) {
         throw new Error('Transaction failed on-chain.');
       }
 
@@ -234,9 +234,9 @@ export async function revokeCertificateOnChain(
 
   try {
     const tx: ethers.ContractTransaction = await contract.revokeCertificate(hash);
-    const receipt = await withTimeout(tx.wait(0), timeoutMs);
+    const receipt = await withTimeout(tx.wait(1), timeoutMs);
 
-    if (receipt.status !== 1) {
+    if (!receipt || receipt.status !== 1) {
       throw new Error('Revocation transaction failed on-chain.');
     }
 
@@ -337,8 +337,8 @@ export async function issueBatchMerkleRootOnChain(
       normalizedCid,
       count
     );
-    const receipt = await withTimeout(tx.wait(0), timeoutMs);
-    if (receipt.status !== 1) {
+    const receipt = await withTimeout(tx.wait(1), timeoutMs);
+    if (!receipt || receipt.status !== 1) {
       throw new Error('Batch Merkle root transaction failed on-chain.');
     }
     return tx.hash;
