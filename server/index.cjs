@@ -140,6 +140,39 @@ app.post('/api/pinFile', upload.single('file'), async (req, res) => {
   }
 });
 
+// GET /api/ipfs/:cid -> proxy binary/PDF fetch from IPFS gateways without browser CORS/rate-limit issues
+app.get('/api/ipfs/:cid', async (req, res) => {
+  const cid = String(req.params.cid || '').replace(/[^a-zA-Z0-9]/g, '');
+  if (!cid) {
+    return res.status(400).json({ error: 'Invalid IPFS CID' });
+  }
+
+  const gateways = [
+    `https://gateway.pinata.cloud/ipfs/${cid}`,
+    `https://ipfs.io/ipfs/${cid}`,
+    `https://dweb.link/ipfs/${cid}`,
+  ];
+
+  for (const url of gateways) {
+    try {
+      const response = await axios.get(url, {
+        responseType: 'arraybuffer',
+        timeout: 25_000,
+      });
+      if (response.status >= 200 && response.status < 300 && response.data) {
+        const contentType = response.headers['content-type'] || 'application/pdf';
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        return res.send(Buffer.from(response.data));
+      }
+    } catch {
+      // Try next gateway
+    }
+  }
+
+  return res.status(502).json({ error: 'Failed to retrieve file from IPFS gateways' });
+});
+
 app.listen(PORT, () => {
   console.log(`API server listening on http://localhost:${PORT}`);
 });
