@@ -3,10 +3,12 @@ import jsPDF from 'jspdf';
 import { Certificate } from '@/types/certificate';
 import { normalizeIPFSHash } from '@/lib/ipfs';
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000').replace(/\/+$/, '');
+
 const PDF_IPFS_GATEWAYS = [
+  `${API_BASE_URL}/api/ipfs/`,
   'https://gateway.pinata.cloud/ipfs/',
   'https://ipfs.io/ipfs/',
-  'https://cloudflare-ipfs.com/ipfs/',
   'https://dweb.link/ipfs/',
 ];
 
@@ -149,7 +151,7 @@ async function fetchPinnedPdfBlob(pdfIpfsHash: string): Promise<Blob | null> {
     for (const gateway of PDF_IPFS_GATEWAYS) {
       try {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 8000);
+        const timer = setTimeout(() => controller.abort(), 25000);
         const response = await fetch(`${gateway}${raw}`, { signal: controller.signal });
         clearTimeout(timer);
         if (response.ok) {
