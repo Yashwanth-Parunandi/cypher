@@ -21,6 +21,16 @@ export interface Certificate extends CertificateData {
   ipfsUri?: string;
   pdfIpfsHash?: string;
   pdfIpfsUri?: string;
+  pdfSha256?: string;
+  plaintextSha256?: string;
+  encrypted?: boolean;
+  encryptionAlg?: 'AES-256-GCM';
+  encryptionKey?: string;
+  merkleRoot?: string;
+  merkleProof?: string[];
+  batchId?: string;
+  batchIpfsCid?: string;
+  duplicateKey?: string;
   certificateIdOnChain?: string;
   issuedBy: string;
   issuedByEmail?: string;

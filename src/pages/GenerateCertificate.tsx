@@ -11,9 +11,12 @@ import { Certificate, CertificateData } from '@/types/certificate';
 import CertificatePreview from '@/components/CertificatePreview';
 import MetaMaskButton from '@/components/MetaMaskButton';
 import TemplateSelector, { CertificateTemplate } from '@/components/templates/TemplateSelector';
+import BulkCertificateUpload from '@/components/BulkCertificateUpload';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Switch } from '@/components/ui/switch';
 import { generateCertificatePDFBlob } from '@/utils/downloadUtils';
 import { getIPFSGatewayUrl } from '@/lib/ipfs';
-import { ShieldAlert, ExternalLink, ArrowRight, CheckCircle2, FileText } from 'lucide-react';
+import { ShieldAlert, ExternalLink, ArrowRight, CheckCircle2, FileText, Lock, FileSpreadsheet, Award } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
 const GenerateCertificate = () => {
@@ -27,6 +30,7 @@ const GenerateCertificate = () => {
   const [draftForPdf, setDraftForPdf] = useState<Certificate | null>(null);
   const [isMetaMaskConnected, setIsMetaMaskConnected] = useState(false);
   const [selectedTemplate, setSelectedTemplate] = useState<CertificateTemplate>('classic');
+  const [encryptPayload, setEncryptPayload] = useState(true);
   const pdfRenderRef = useRef<HTMLDivElement>(null);
 
   const [formData, setFormData] = useState<CertificateData>({
@@ -104,6 +108,7 @@ const GenerateCertificate = () => {
         { ...formData, templateType: selectedTemplate },
         user,
         {
+          encrypt: encryptPayload,
           generatePdfBlob: async (draftCert) => {
             setDraftForPdf(draftCert);
             setMintingStage('Generating QR-embedded PDF & pinning to IPFS...');
@@ -215,6 +220,29 @@ const GenerateCertificate = () => {
           </div>
         )}
 
+        <Tabs defaultValue="single" className="space-y-6">
+          <TabsList className="grid w-full max-w-md grid-cols-2">
+            <TabsTrigger value="single" className="gap-1.5">
+              <Award className="h-4 w-4" />
+              Single Certificate
+            </TabsTrigger>
+            <TabsTrigger value="bulk" className="gap-1.5">
+              <FileSpreadsheet className="h-4 w-4" />
+              Bulk CSV / Excel
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="bulk" className="mt-0">
+            {user && (
+              <BulkCertificateUpload
+                user={user}
+                isMetaMaskConnected={isMetaMaskConnected}
+                selectedTemplate={selectedTemplate}
+              />
+            )}
+          </TabsContent>
+
+          <TabsContent value="single" className="mt-0">
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
           {/* Certificate Form */}
           <Card className="glass-card order-2 lg:order-1">
@@ -372,6 +400,24 @@ const GenerateCertificate = () => {
                   </p>
                 </div>
 
+                <div className="flex items-center justify-between p-3 rounded-lg bg-emerald-50/70 border border-emerald-200">
+                  <div className="space-y-0.5 pr-3">
+                    <Label htmlFor="encrypt-single" className="text-xs font-semibold text-emerald-900 flex items-center gap-1.5 cursor-pointer">
+                      <Lock className="h-3.5 w-3.5 text-emerald-700" />
+                      AES-256-GCM Encryption + SHA-256 Integrity
+                    </Label>
+                    <p className="text-[11px] text-emerald-800/80">
+                      Encrypts certificate JSON on IPFS and embeds the decryption key inside the QR URL fragment (never sent to servers).
+                    </p>
+                  </div>
+                  <Switch
+                    id="encrypt-single"
+                    checked={encryptPayload}
+                    onCheckedChange={setEncryptPayload}
+                    disabled={isGenerating}
+                  />
+                </div>
+
                 <Button
                   type="submit"
                   className="w-full bg-blue-gradient text-white hover:opacity-95"
@@ -410,6 +456,8 @@ const GenerateCertificate = () => {
             />
           </div>
         </div>
+          </TabsContent>
+        </Tabs>
 
         {/* Offscreen render target for generating the QR-embedded PDF uploaded to IPFS */}
         {draftForPdf && (

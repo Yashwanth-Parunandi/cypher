@@ -4,12 +4,14 @@ import { buildCertificateVerificationUrl, generateQRCodeDataUrl } from '@/lib/qr
 
 interface CertificateQRCodeProps {
   ipfsHash?: string;
+  encryptionKey?: string;
   size?: number;
   className?: string;
 }
 
 const CertificateQRCode: React.FC<CertificateQRCodeProps> = ({
   ipfsHash,
+  encryptionKey,
   size = 76,
   className = '',
 }) => {
@@ -23,7 +25,7 @@ const CertificateQRCode: React.FC<CertificateQRCodeProps> = ({
       return;
     }
 
-    const verificationUrl = buildCertificateVerificationUrl(ipfsHash);
+    const verificationUrl = buildCertificateVerificationUrl(ipfsHash, encryptionKey);
     void generateQRCodeDataUrl(verificationUrl, size * 2)
       .then((url) => {
         if (!cancelled) {
@@ -40,7 +42,7 @@ const CertificateQRCode: React.FC<CertificateQRCodeProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [ipfsHash, size]);
+  }, [ipfsHash, encryptionKey, size]);
 
   if (!ipfsHash || !qrDataUrl) {
     return (

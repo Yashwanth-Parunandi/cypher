@@ -8,8 +8,22 @@ import {
   issueCertificateOnChain, 
   validateCertificateOnChain,
   getCertificateFromChain,
-  revokeCertificateOnChain 
+  revokeCertificateOnChain,
+  isCertificateDuplicateOnChain,
+  issueBatchMerkleRootOnChain,
+  verifyBatchProofOnChain
 } from './transactionService';
+import {
+  computeBlobSha256,
+  computeCompositeDuplicateKey,
+  decryptJsonAES256GCM,
+  encryptJsonAES256GCM,
+  isEncryptedEnvelope,
+} from '@/lib/crypto';
+import {
+  buildCertificateMerkleTree,
+  verifyCertificateMerkleProof,
+} from '@/lib/merkle';
 import { db } from '../config/firebase';
 import { 
   collection, 
@@ -138,6 +152,16 @@ function normalizeCertificateRecord(data: DocumentData, fallbackId: string): Fir
     ipfsHash: normalizedHash?.raw ?? safeString(data.ipfsHash ?? ipfsSource),
     pdfIpfsHash: normalizedPdfHash?.raw,
     pdfIpfsUri: normalizedPdfHash?.prefixed,
+    pdfSha256: data.pdfSha256 ? safeString(data.pdfSha256) : undefined,
+    plaintextSha256: data.plaintextSha256 ? safeString(data.plaintextSha256) : undefined,
+    encrypted: typeof data.encrypted === 'boolean' ? data.encrypted : undefined,
+    encryptionAlg: data.encryptionAlg === 'AES-256-GCM' ? 'AES-256-GCM' : undefined,
+    encryptionKey: data.encryptionKey ? safeString(data.encryptionKey) : undefined,
+    merkleRoot: data.merkleRoot ? safeString(data.merkleRoot) : undefined,
+    merkleProof: Array.isArray(data.merkleProof) ? data.merkleProof.map(String) : undefined,
+    batchId: data.batchId ? safeString(data.batchId) : undefined,
+    batchIpfsCid: data.batchIpfsCid ? safeString(data.batchIpfsCid) : undefined,
+    duplicateKey: data.duplicateKey ? safeString(data.duplicateKey) : undefined,
     certificateIdOnChain: data.certificateIdOnChain
       ? safeString(data.certificateIdOnChain)
       : normalizedHash?.raw
@@ -365,45 +389,88 @@ async function hydrateBlockchainStatus(certificates: FirestoreCertificateRecord[
   return uniqCertificates(hydrated);
 }
 
-async function recoverCertificateFromIPFS(hash: string): Promise<Certificate | undefined> {
-  const metadata = await getFromIPFS(hash);
+async function recoverCertificateFromIPFS(
+  hash: string,
+  encryptionKey?: string
+): Promise<{
+  certificate?: Certificate;
+  encrypted?: boolean;
+  needsKey?: boolean;
+  integrityVerified?: boolean;
+  decryptError?: string;
+}> {
+  const rawPayload = await getFromIPFS(hash);
 
-  if (!metadata || typeof metadata !== 'object') {
-    return undefined;
+  if (!rawPayload || typeof rawPayload !== 'object') {
+    return {};
+  }
+
+  let metadata: Record<string, any> = rawPayload;
+  let encrypted = false;
+  let integrityVerified: boolean | undefined;
+  let plaintextSha256: string | undefined;
+
+  if (isEncryptedEnvelope(rawPayload)) {
+    encrypted = true;
+    plaintextSha256 = rawPayload.plaintextSha256;
+    if (!encryptionKey) {
+      return { encrypted: true, needsKey: true };
+    }
+    try {
+      const decrypted = await decryptJsonAES256GCM<Record<string, any>>(rawPayload, encryptionKey);
+      metadata = decrypted.data;
+      integrityVerified = decrypted.verifiedSha256 === rawPayload.plaintextSha256;
+    } catch (err: any) {
+      return {
+        encrypted: true,
+        needsKey: true,
+        integrityVerified: false,
+        decryptError: err?.message || 'Failed to decrypt certificate payload.',
+      };
+    }
   }
 
   const normalizedHash = metadata.ipfsHash ? normalizeIPFSHash(metadata.ipfsHash).raw : normalizeIPFSHash(hash).raw;
 
   if (!metadata.firstName || !metadata.lastName || !metadata.certifiedFor || !metadata.organization) {
-    return undefined;
+    return { encrypted, integrityVerified };
   }
 
   const pdfIpfsHash = metadata.pdfIpfsHash ? normalizeIPFSHash(metadata.pdfIpfsHash).raw : undefined;
 
   return {
-    id: metadata.id ?? normalizedHash,
-    ipfsHash: normalizedHash,
-    pdfIpfsHash,
-    pdfIpfsUri: pdfIpfsHash ? `ipfs://${pdfIpfsHash}` : undefined,
-    certificateIdOnChain: ethers.utils.solidityKeccak256(['string'], [normalizedHash]),
-    issuedBy: metadata.issuedBy ?? 'unknown',
-    issuedOn: metadata.issuedOn ?? new Date().toISOString(),
-    expiresOn: metadata.expiresOn,
-    templateType: metadata.templateType ?? 'classic',
-    firstName: metadata.firstName,
-    lastName: metadata.lastName,
-    organization: metadata.organization,
-    certifiedFor: metadata.certifiedFor,
-    college: metadata.college,
-    department: metadata.department,
-    universityOrderNumber: metadata.universityOrderNumber,
-    universityOrderDate: metadata.universityOrderDate,
-    assignedDate: metadata.assignedDate ?? metadata.issuedOn ?? new Date().toISOString(),
-    duration: metadata.duration,
-    recipientEmail: metadata.recipientEmail ?? '',
-    ipfsCid: normalizedHash,
-    ipfsUri: `ipfs://${normalizedHash}`,
-  } as Certificate;
+    encrypted,
+    integrityVerified,
+    certificate: {
+      id: metadata.id ?? normalizedHash,
+      ipfsHash: normalizedHash,
+      pdfIpfsHash,
+      pdfIpfsUri: pdfIpfsHash ? `ipfs://${pdfIpfsHash}` : undefined,
+      pdfSha256: metadata.pdfSha256,
+      plaintextSha256,
+      encrypted,
+      encryptionAlg: encrypted ? 'AES-256-GCM' : undefined,
+      encryptionKey: encrypted ? encryptionKey : undefined,
+      certificateIdOnChain: ethers.utils.solidityKeccak256(['string'], [normalizedHash]),
+      issuedBy: metadata.issuedBy ?? 'unknown',
+      issuedOn: metadata.issuedOn ?? new Date().toISOString(),
+      expiresOn: metadata.expiresOn,
+      templateType: metadata.templateType ?? 'classic',
+      firstName: metadata.firstName,
+      lastName: metadata.lastName,
+      organization: metadata.organization,
+      certifiedFor: metadata.certifiedFor,
+      college: metadata.college,
+      department: metadata.department,
+      universityOrderNumber: metadata.universityOrderNumber,
+      universityOrderDate: metadata.universityOrderDate,
+      assignedDate: metadata.assignedDate ?? metadata.issuedOn ?? new Date().toISOString(),
+      duration: metadata.duration,
+      recipientEmail: metadata.recipientEmail ?? '',
+      ipfsCid: normalizedHash,
+      ipfsUri: `ipfs://${normalizedHash}`,
+    } as Certificate,
+  };
 }
 
 /**
@@ -424,6 +491,7 @@ function calculateExpirationDate(assignedDateStr: string, durationStr?: string):
 
 export interface GenerateCertificateOptions {
   generatePdfBlob?: (draftCertificate: Certificate) => Promise<Blob | null>;
+  encrypt?: boolean;
 }
 
 /**
@@ -452,6 +520,22 @@ export const generateCertificate = async (
   const department = data.department?.trim() || undefined;
   const universityOrderNumber = data.universityOrderNumber?.trim() || undefined;
   const universityOrderDate = data.universityOrderDate?.trim() || undefined;
+  const recipientName = `${data.firstName.trim()} ${data.lastName.trim()}`;
+  const duplicateKey = computeCompositeDuplicateKey(recipientName, data.certifiedFor.trim(), universityOrderNumber || '');
+
+  // Pre-check composite duplicate guard on-chain (prevents accidental double issuance even with new UUID)
+  const isDuplicate = await isCertificateDuplicateOnChain(
+    recipientName,
+    data.certifiedFor.trim(),
+    universityOrderNumber || ''
+  );
+  if (isDuplicate) {
+    throw new Error(
+      `Duplicate certificate blocked: a credential for "${recipientName}" — "${data.certifiedFor.trim()}"${
+        universityOrderNumber ? ` (Order: ${universityOrderNumber})` : ''
+      } is already recorded on-chain.`
+    );
+  }
 
   const certificateMetadata = {
     id: certificateId,
@@ -472,11 +556,25 @@ export const generateCertificate = async (
     issuerName: currentUser.fullName,
     issuedOn,
     expiresOn,
+    duplicateKey,
   };
 
   try {
-    // 1. Upload JSON metadata to IPFS
-    const uploadedIpfsHash = await uploadToPinata(certificateMetadata);
+    // 1. Encrypt JSON metadata with AES-256-GCM + SHA-256 integrity hash (default ON)
+    const shouldEncrypt = options?.encrypt !== false;
+    let payloadToPin: unknown = certificateMetadata;
+    let encryptionKey: string | undefined;
+    let plaintextSha256: string | undefined;
+
+    if (shouldEncrypt) {
+      const encryptedResult = await encryptJsonAES256GCM(certificateMetadata);
+      payloadToPin = encryptedResult.envelope;
+      encryptionKey = encryptedResult.keyBase64Url;
+      plaintextSha256 = encryptedResult.envelope.plaintextSha256;
+    }
+
+    // Upload JSON (encrypted envelope or plaintext) to IPFS
+    const uploadedIpfsHash = await uploadToPinata(payloadToPin);
     if (!uploadedIpfsHash) {
       throw new Error('Failed to upload certificate metadata to IPFS. Please verify your connection or Pinata credentials.');
     }
@@ -484,9 +582,10 @@ export const generateCertificate = async (
     const { raw: rawCid, prefixed: prefixedCid } = normalizeIPFSHash(uploadedIpfsHash);
     const certificateIdOnChain = ethers.utils.solidityKeccak256(['string'], [rawCid]);
 
-    // 2. Render & upload the generated PDF (with embedded QR code pointing to rawCid) to IPFS
+    // 2. Render, SHA-256 byte-hash, & upload the generated PDF (with embedded QR code) to IPFS
     let pdfIpfsHash: string | undefined;
     let pdfIpfsUri: string | undefined;
+    let pdfSha256: string | undefined;
     if (options?.generatePdfBlob) {
       try {
         const draftCert: Certificate = {
@@ -499,6 +598,11 @@ export const generateCertificate = async (
           ipfsHash: rawCid,
           ipfsCid: rawCid,
           ipfsUri: prefixedCid,
+          plaintextSha256,
+          encrypted: shouldEncrypt,
+          encryptionAlg: shouldEncrypt ? 'AES-256-GCM' : undefined,
+          encryptionKey,
+          duplicateKey,
           certificateIdOnChain,
           issuedBy: currentUser.id,
           issuedOn,
@@ -508,6 +612,7 @@ export const generateCertificate = async (
         };
         const pdfBlob = await options.generatePdfBlob(draftCert);
         if (pdfBlob) {
+          pdfSha256 = await computeBlobSha256(pdfBlob);
           const uploadedPdfCid = await uploadFileToPinata(pdfBlob, getCertificatePdfFilename(draftCert));
           if (uploadedPdfCid) {
             const normalizedPdf = normalizeIPFSHash(uploadedPdfCid);
@@ -521,7 +626,6 @@ export const generateCertificate = async (
     }
 
     // 3. Issue on Blockchain (Smart Contract)
-    const recipientName = `${data.firstName.trim()} ${data.lastName.trim()}`;
     let blockchainTxHash = '';
     let blockchainSuccess = false;
     let onChainError: string | undefined;
@@ -555,6 +659,12 @@ export const generateCertificate = async (
       ipfsHash: rawCid,
       pdfIpfsHash,
       pdfIpfsUri,
+      pdfSha256,
+      plaintextSha256,
+      encrypted: shouldEncrypt,
+      encryptionAlg: shouldEncrypt ? 'AES-256-GCM' : undefined,
+      encryptionKey,
+      duplicateKey,
       certificateIdOnChain,
       issuedBy: currentUser.id,
       issuedByEmail: currentUser.email?.trim().toLowerCase(),
@@ -603,13 +713,20 @@ export const generateCertificate = async (
 /**
  * Validate a certificate by IPFS hash across blockchain, DB, and IPFS.
  */
-export const validateCertificate = async (hash: string): Promise<{
+export const validateCertificate = async (
+  hash: string,
+  options?: { encryptionKey?: string }
+): Promise<{
   isValid: boolean;
   certificate?: Certificate;
   message: string;
   blockchainValid: boolean;
   isRevoked: boolean;
   revokedAt?: string;
+  encrypted?: boolean;
+  needsKey?: boolean;
+  integrityVerified?: boolean;
+  merkleVerified?: boolean;
 }> => {
   const { raw: normalized } = normalizeIPFSHash(hash);
 
@@ -631,18 +748,71 @@ export const validateCertificate = async (hash: string): Promise<{
       console.warn('Certificate database lookup did not complete; checking IPFS:', error);
     }
 
+    let encrypted: boolean | undefined = cert?.encrypted;
+    let needsKey = false;
+    let integrityVerified: boolean | undefined;
+    let decryptError: string | undefined;
+
     if (!cert) {
-      cert = await recoverCertificateFromIPFS(normalized);
+      const recovered = await recoverCertificateFromIPFS(normalized, options?.encryptionKey);
+      cert = recovered.certificate;
+      encrypted = recovered.encrypted;
+      needsKey = Boolean(recovered.needsKey);
+      integrityVerified = recovered.integrityVerified;
+      decryptError = recovered.decryptError;
       if (cert && db) {
         void upsertCertificateRecord(cert as FirestoreCertificateRecord).catch((error) => {
           console.warn('Could not cache recovered certificate metadata in Firestore:', error);
         });
       }
+    } else if (cert.encrypted && (options?.encryptionKey || cert.encryptionKey)) {
+      // Verify live encrypted IPFS envelope SHA-256 integrity when key is available
+      try {
+        const keyToUse = options?.encryptionKey || cert.encryptionKey;
+        const recovered = await recoverCertificateFromIPFS(normalized, keyToUse);
+        if (typeof recovered.integrityVerified === 'boolean') {
+          integrityVerified = recovered.integrityVerified;
+        }
+        if (recovered.decryptError) {
+          decryptError = recovered.decryptError;
+        }
+      } catch {
+        // Keep DB record if IPFS gateway is slow
+      }
     }
-    return cert;
+    return { cert, encrypted, needsKey, integrityVerified, decryptError };
   })();
 
-  const [{ valid: onChainValid, details: chainDetails }, loadedCertificate] = await Promise.all([onChainPromise, dbPromise]);
+  const [
+    { valid: initialOnChainValid, details: chainDetails },
+    { cert: loadedCertificate, encrypted, needsKey, integrityVerified, decryptError },
+  ] = await Promise.all([onChainPromise, dbPromise]);
+
+  let onChainValid = initialOnChainValid;
+  let merkleVerified: boolean | undefined;
+
+  // If issued via Merkle Tree Batching, verify Merkle inclusion proof on-chain (or off-chain fallback)
+  if (
+    !onChainValid &&
+    loadedCertificate?.merkleRoot &&
+    Array.isArray(loadedCertificate.merkleProof) &&
+    loadedCertificate.merkleProof.length > 0
+  ) {
+    const offChainProofOk = verifyCertificateMerkleProof(
+      normalized,
+      loadedCertificate.merkleProof,
+      loadedCertificate.merkleRoot
+    );
+    const onChainProofOk = await verifyBatchProofOnChain(
+      loadedCertificate.merkleRoot,
+      normalized,
+      loadedCertificate.merkleProof
+    );
+    merkleVerified = onChainProofOk || offChainProofOk;
+    if (onChainProofOk) {
+      onChainValid = true;
+    }
+  }
 
   const certificate: Certificate | undefined = loadedCertificate
     ? {
@@ -674,6 +844,19 @@ export const validateCertificate = async (hash: string): Promise<{
   }
 
   if (!certificate) {
+    if (encrypted && needsKey) {
+      return {
+        isValid: false,
+        blockchainValid: onChainValid,
+        isRevoked: false,
+        encrypted: true,
+        needsKey: true,
+        integrityVerified: false,
+        message:
+          decryptError ||
+          'This certificate is encrypted with AES-256-GCM. Please provide its decryption key (or scan the full QR code URL containing #key=...).',
+      };
+    }
     return {
       isValid: false,
       blockchainValid: false,
@@ -691,6 +874,9 @@ export const validateCertificate = async (hash: string): Promise<{
       blockchainValid: false,
       isRevoked: true,
       revokedAt,
+      encrypted,
+      integrityVerified,
+      merkleVerified,
       message: 'This certificate has been revoked by the issuing authority.',
     };
   }
@@ -701,6 +887,9 @@ export const validateCertificate = async (hash: string): Promise<{
       certificate,
       blockchainValid: onChainValid,
       isRevoked: false,
+      encrypted,
+      integrityVerified,
+      merkleVerified,
       message: 'Certificate was found and verified, but has expired.',
     };
   }
@@ -710,8 +899,13 @@ export const validateCertificate = async (hash: string): Promise<{
     certificate,
     blockchainValid: onChainValid,
     isRevoked: false,
+    encrypted,
+    integrityVerified,
+    merkleVerified,
     message: onChainValid
-      ? 'Certificate successfully verified on the blockchain.'
+      ? merkleVerified
+        ? 'Certificate verified via Merkle batch proof anchored on Ethereum.'
+        : 'Certificate successfully verified on the blockchain.'
       : 'Certificate metadata exists, but was NOT found or verified on the blockchain.',
   };
 };
@@ -904,4 +1098,224 @@ export const getCertificateByHash = async (hash: string): Promise<Certificate | 
     console.error('Error getting certificate by hash:', error);
     return localMatch;
   }
+};
+
+/**
+ * Look up a certificate by the exact SHA-256 byte-hash of its generated PDF.
+ * Powers drag-and-drop PDF-only verification.
+ */
+export const findCertificateByPdfSha256 = async (pdfSha256: string): Promise<Certificate | undefined> => {
+  const normalizedDigest = pdfSha256.trim().toLowerCase();
+  const localMatch = readLocalCertificateCache().find(
+    (c) => c.pdfSha256?.toLowerCase() === normalizedDigest
+  );
+  if (!db) return localMatch;
+  try {
+    const q = query(collection(db, CERTIFICATES_COLLECTION), where('pdfSha256', '==', normalizedDigest));
+    const querySnapshot = await getDocs(q);
+    if (querySnapshot.docs.length > 0) {
+      return normalizeCertificateRecord(querySnapshot.docs[0].data(), querySnapshot.docs[0].id);
+    }
+    return localMatch;
+  } catch (error) {
+    console.error('Error finding certificate by PDF SHA-256:', error);
+    return localMatch;
+  }
+};
+
+export interface BulkBatchResult {
+  batchId: string;
+  merkleRoot: string;
+  batchIpfsCid: string;
+  txHash?: string;
+  blockchainValid: boolean;
+  onChainError?: string;
+  certificates: Certificate[];
+}
+
+/**
+ * Issue a CSV/Excel cohort of certificates in a single Merkle-root transaction.
+ * Pins each certificate (AES-256-GCM encrypted by default) to IPFS in small batches,
+ * builds a sorted-pair Keccak-256 Merkle tree, pins the batch manifest, and anchors
+ * the single 32-byte root on CertVault.sol.
+ */
+export const issueBulkCertificatesBatch = async (
+  rows: CertificateData[],
+  currentUser: User,
+  options?: {
+    encrypt?: boolean;
+    onProgress?: (completed: number, total: number, status: string) => void;
+  }
+): Promise<BulkBatchResult> => {
+  if (!currentUser?.id || currentUser.userType === 'recipient') {
+    throw new Error('Only authorized Issuers and Admins can run bulk certificate issuance.');
+  }
+  if (!rows.length) {
+    throw new Error('No valid certificate rows provided.');
+  }
+
+  const shouldEncrypt = options?.encrypt !== false;
+  const batchId = `batch-${uuidv4().slice(0, 8)}`;
+  const prepared: Array<{
+    cert: Certificate;
+    rawCid: string;
+  }> = [];
+
+  const concurrency = 3;
+  let completed = 0;
+
+  for (let i = 0; i < rows.length; i += concurrency) {
+    const slice = rows.slice(i, i + concurrency);
+    const results = await Promise.all(
+      slice.map(async (row) => {
+        const certificateId = uuidv4();
+        const assignedDate = row.assignedDate || new Date().toISOString().split('T')[0];
+        const expiresOn = calculateExpirationDate(assignedDate, row.duration);
+        const issuedOn = new Date().toISOString();
+        const recipientName = `${row.firstName.trim()} ${row.lastName.trim()}`;
+        const college = row.college?.trim() || undefined;
+        const department = row.department?.trim() || undefined;
+        const universityOrderNumber = row.universityOrderNumber?.trim() || undefined;
+        const universityOrderDate = row.universityOrderDate?.trim() || undefined;
+        const duplicateKey = computeCompositeDuplicateKey(
+          recipientName,
+          row.certifiedFor.trim(),
+          universityOrderNumber || ''
+        );
+
+        const metadata = {
+          id: certificateId,
+          firstName: row.firstName.trim(),
+          lastName: row.lastName.trim(),
+          organization: row.organization.trim(),
+          certifiedFor: row.certifiedFor.trim(),
+          ...(college ? { college } : {}),
+          ...(department ? { department } : {}),
+          ...(universityOrderNumber ? { universityOrderNumber } : {}),
+          ...(universityOrderDate ? { universityOrderDate } : {}),
+          assignedDate,
+          duration: row.duration,
+          recipientEmail: row.recipientEmail.trim().toLowerCase(),
+          templateType: row.templateType || 'classic',
+          issuedBy: currentUser.id,
+          issuedByEmail: currentUser.email?.trim().toLowerCase(),
+          issuerName: currentUser.fullName,
+          issuedOn,
+          expiresOn,
+          batchId,
+          duplicateKey,
+        };
+
+        let payloadToPin: unknown = metadata;
+        let encryptionKey: string | undefined;
+        let plaintextSha256: string | undefined;
+
+        if (shouldEncrypt) {
+          const encrypted = await encryptJsonAES256GCM(metadata);
+          payloadToPin = encrypted.envelope;
+          encryptionKey = encrypted.keyBase64Url;
+          plaintextSha256 = encrypted.envelope.plaintextSha256;
+        }
+
+        const uploadedHash = await uploadToPinata(payloadToPin);
+        if (!uploadedHash) {
+          throw new Error(`IPFS upload failed for ${recipientName}.`);
+        }
+
+        const { raw: rawCid, prefixed: prefixedCid } = normalizeIPFSHash(uploadedHash);
+        const cert: Certificate = {
+          ...row,
+          recipientEmail: row.recipientEmail.trim().toLowerCase(),
+          college,
+          department,
+          universityOrderNumber,
+          universityOrderDate,
+          id: certificateId,
+          ipfsHash: rawCid,
+          ipfsCid: rawCid,
+          ipfsUri: prefixedCid,
+          plaintextSha256,
+          encrypted: shouldEncrypt,
+          encryptionAlg: shouldEncrypt ? 'AES-256-GCM' : undefined,
+          encryptionKey,
+          duplicateKey,
+          batchId,
+          certificateIdOnChain: ethers.utils.solidityKeccak256(['string'], [rawCid]),
+          issuedBy: currentUser.id,
+          issuedByEmail: currentUser.email?.trim().toLowerCase(),
+          issuerName: currentUser.fullName,
+          issuedOn,
+          expiresOn,
+          templateType: row.templateType || 'classic',
+          assignedDate,
+          revoked: false,
+        };
+
+        return { cert, rawCid };
+      })
+    );
+
+    prepared.push(...results);
+    completed += slice.length;
+    options?.onProgress?.(completed, rows.length, `Pinned ${completed}/${rows.length} certificates to IPFS...`);
+  }
+
+  options?.onProgress?.(rows.length, rows.length, 'Computing Merkle tree & pinning batch manifest...');
+  const cids = prepared.map((p) => p.rawCid);
+  const tree = buildCertificateMerkleTree(cids);
+
+  const manifestPayload = {
+    batchId,
+    merkleRoot: tree.root,
+    count: prepared.length,
+    issuedBy: currentUser.id,
+    issuedOn: new Date().toISOString(),
+    cids,
+  };
+  const batchIpfsCid = (await uploadToPinata(manifestPayload)) || '';
+
+  options?.onProgress?.(rows.length, rows.length, 'Waiting for single MetaMask confirmation for Merkle root...');
+  let txHash: string | undefined;
+  let blockchainValid = false;
+  let onChainError: string | undefined;
+
+  try {
+    txHash = await issueBatchMerkleRootOnChain(tree.root, batchIpfsCid, prepared.length);
+    blockchainValid = true;
+  } catch (err: any) {
+    onChainError = err?.message || 'Merkle batch anchoring transaction failed.';
+  }
+
+  const finalCertificates: Certificate[] = prepared.map(({ cert, rawCid }) => ({
+    ...cert,
+    merkleRoot: tree.root,
+    merkleProof: tree.proofs[rawCid],
+    batchIpfsCid,
+    txHash,
+    blockchainValid,
+    ...(onChainError ? { onChainError } : {}),
+  }));
+
+  options?.onProgress?.(rows.length, rows.length, 'Saving batch records to catalog...');
+  for (const cert of finalCertificates) {
+    writeLocalCertificateCache(cert as FirestoreCertificateRecord);
+    if (db) {
+      try {
+        await upsertCertificateRecord(cert as FirestoreCertificateRecord);
+        await upsertUserCertificateIndex(currentUser, cert.id);
+      } catch (dbErr) {
+        console.warn('Could not persist batch cert to Firestore:', dbErr);
+      }
+    }
+  }
+
+  return {
+    batchId,
+    merkleRoot: tree.root,
+    batchIpfsCid,
+    txHash,
+    blockchainValid,
+    onChainError,
+    certificates: finalCertificates,
+  };
 };
