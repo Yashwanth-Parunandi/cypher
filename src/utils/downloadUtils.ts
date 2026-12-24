@@ -1,6 +1,14 @@
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
 import { Certificate } from '@/types/certificate';
+import { normalizeIPFSHash } from '@/lib/ipfs';
+
+const PDF_IPFS_GATEWAYS = [
+  'https://gateway.pinata.cloud/ipfs/',
+  'https://ipfs.io/ipfs/',
+  'https://cloudflare-ipfs.com/ipfs/',
+  'https://dweb.link/ipfs/',
+];
 
 async function waitForImages(container: HTMLElement): Promise<void> {
   const images = Array.from(container.querySelectorAll('img'));
@@ -135,15 +143,47 @@ export function getCertificatePdfFilename(certificate: Certificate): string {
   return `${recipientName}_${certification}_Certificate.pdf`;
 }
 
+async function fetchPinnedPdfBlob(pdfIpfsHash: string): Promise<Blob | null> {
+  try {
+    const { raw } = normalizeIPFSHash(pdfIpfsHash);
+    for (const gateway of PDF_IPFS_GATEWAYS) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        const response = await fetch(`${gateway}${raw}`, { signal: controller.signal });
+        clearTimeout(timer);
+        if (response.ok) {
+          const blob = await response.blob();
+          if (blob.size > 0) {
+            return blob;
+          }
+        }
+      } catch {
+        // Try next IPFS gateway
+      }
+    }
+  } catch {
+    // Invalid hash
+  }
+  return null;
+}
+
 /**
- * Converts a DOM element to a PDF file and downloads it.
+ * Downloads the canonical IPFS-pinned PDF (matching the recorded SHA-256 byte-hash)
+ * when available, falling back to client-side DOM-to-PDF rendering.
  */
 export const downloadCertificateAsPDF = async (
   element: HTMLElement,
   certificate: Certificate
 ): Promise<boolean> => {
   try {
-    const blob = await generateCertificatePDFBlob(element);
+    let blob: Blob | null = null;
+    if (certificate.pdfIpfsHash) {
+      blob = await fetchPinnedPdfBlob(certificate.pdfIpfsHash);
+    }
+    if (!blob) {
+      blob = await generateCertificatePDFBlob(element);
+    }
     if (!blob) return false;
 
     const filename = getCertificatePdfFilename(certificate);
