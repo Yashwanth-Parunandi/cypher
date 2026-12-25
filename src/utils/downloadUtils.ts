@@ -145,7 +145,42 @@ export function getCertificatePdfFilename(certificate: Certificate): string {
   return `${recipientName}_${certification}_Certificate.pdf`;
 }
 
+const PDF_CACHE_NAME = 'cypher-pinned-pdf-v1';
+
+export async function cachePinnedPdfBlob(pdfIpfsHash: string, blob: Blob): Promise<void> {
+  if (typeof window === 'undefined' || !('caches' in window) || !pdfIpfsHash) return;
+  try {
+    const { raw } = normalizeIPFSHash(pdfIpfsHash);
+    const cache = await caches.open(PDF_CACHE_NAME);
+    await cache.put(
+      `https://cypher.local/pdf/${raw}`,
+      new Response(blob, { headers: { 'Content-Type': 'application/pdf' } })
+    );
+  } catch {
+    // Ignore cache storage errors
+  }
+}
+
+async function getCachedPinnedPdfBlob(pdfIpfsHash: string): Promise<Blob | null> {
+  if (typeof window === 'undefined' || !('caches' in window) || !pdfIpfsHash) return null;
+  try {
+    const { raw } = normalizeIPFSHash(pdfIpfsHash);
+    const cache = await caches.open(PDF_CACHE_NAME);
+    const match = await cache.match(`https://cypher.local/pdf/${raw}`);
+    if (match) {
+      const blob = await match.blob();
+      if (blob.size > 0) return blob;
+    }
+  } catch {
+    // Ignore cache read errors
+  }
+  return null;
+}
+
 async function fetchPinnedPdfBlob(pdfIpfsHash: string): Promise<Blob | null> {
+  const localCached = await getCachedPinnedPdfBlob(pdfIpfsHash);
+  if (localCached) return localCached;
+
   try {
     const { raw } = normalizeIPFSHash(pdfIpfsHash);
     for (const gateway of PDF_IPFS_GATEWAYS) {
@@ -157,6 +192,7 @@ async function fetchPinnedPdfBlob(pdfIpfsHash: string): Promise<Blob | null> {
         if (response.ok) {
           const blob = await response.blob();
           if (blob.size > 0) {
+            void cachePinnedPdfBlob(raw, blob);
             return blob;
           }
         }
