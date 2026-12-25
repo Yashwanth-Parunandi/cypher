@@ -45,6 +45,18 @@ app.use(express.json({ limit: '5mb' }));
 const PINATA_API_KEY = process.env.PINATA_API_KEY || process.env.VITE_PINATA_API_KEY;
 const PINATA_SECRET_API_KEY = process.env.PINATA_SECRET_API_KEY || process.env.VITE_PINATA_SECRET_API_KEY;
 
+// Small in-memory LRU cache (max 25 files) so newly pinned PDFs download instantly without hitting gateway rate limits
+const pdfCache = new Map();
+function setPdfCache(cid, buffer, contentType = 'application/pdf') {
+  if (!cid || !buffer || buffer.length > 5 * 1024 * 1024) return;
+  if (pdfCache.has(cid)) pdfCache.delete(cid);
+  pdfCache.set(cid, { buffer, contentType });
+  if (pdfCache.size > 25) {
+    const oldestKey = pdfCache.keys().next().value;
+    if (oldestKey) pdfCache.delete(oldestKey);
+  }
+}
+
 if (!PINATA_API_KEY || !PINATA_SECRET_API_KEY) {
   console.warn('[WARN] Pinata API keys are not set. Set PINATA_API_KEY and PINATA_SECRET_API_KEY in your .env');
 }
@@ -129,6 +141,8 @@ app.post('/api/pinFile', upload.single('file'), async (req, res) => {
       return res.status(response.status).json(data || { error: 'Failed to pin file to Pinata' });
     }
 
+    setPdfCache(data.IpfsHash, req.file.buffer, req.file.mimetype || 'application/pdf');
+
     return res.json({
       hash: data.IpfsHash,
       size: data.PinSize,
@@ -147,8 +161,18 @@ app.get('/api/ipfs/:cid', async (req, res) => {
     return res.status(400).json({ error: 'Invalid IPFS CID' });
   }
 
+  const cached = pdfCache.get(cid);
+  if (cached) {
+    res.setHeader('Content-Type', cached.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    return res.send(cached.buffer);
+  }
+
   const gateways = [
     `https://gateway.pinata.cloud/ipfs/${cid}`,
+    `https://w3s.link/ipfs/${cid}`,
+    `https://flk-ipfs.xyz/ipfs/${cid}`,
+    `https://ipfs.filebase.io/ipfs/${cid}`,
     `https://ipfs.io/ipfs/${cid}`,
     `https://dweb.link/ipfs/${cid}`,
   ];
@@ -157,13 +181,19 @@ app.get('/api/ipfs/:cid', async (req, res) => {
     try {
       const response = await axios.get(url, {
         responseType: 'arraybuffer',
-        timeout: 25_000,
+        timeout: 15_000,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; CypherCertVault/1.0)',
+          Accept: 'application/pdf,application/octet-stream,*/*',
+        },
       });
       if (response.status >= 200 && response.status < 300 && response.data) {
+        const buffer = Buffer.from(response.data);
         const contentType = response.headers['content-type'] || 'application/pdf';
+        setPdfCache(cid, buffer, contentType);
         res.setHeader('Content-Type', contentType);
         res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-        return res.send(Buffer.from(response.data));
+        return res.send(buffer);
       }
     } catch {
       // Try next gateway

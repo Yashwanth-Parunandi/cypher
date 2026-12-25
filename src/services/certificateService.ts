@@ -3,7 +3,7 @@ import { Certificate, CertificateData } from '../types/certificate';
 import { User } from '../types/user';
 import { uploadToPinata, uploadFileToPinata, getFromIPFS } from './ipfsService';
 import { normalizeIPFSHash } from '@/lib/ipfs';
-import { getCertificatePdfFilename } from '@/utils/downloadUtils';
+import { cachePinnedPdfBlob, getCertificatePdfFilename } from '@/utils/downloadUtils';
 import { 
   issueCertificateOnChain, 
   validateCertificateOnChain,
@@ -618,6 +618,7 @@ export const generateCertificate = async (
             const normalizedPdf = normalizeIPFSHash(uploadedPdfCid);
             pdfIpfsHash = normalizedPdf.raw;
             pdfIpfsUri = normalizedPdf.prefixed;
+            await cachePinnedPdfBlob(pdfIpfsHash, pdfBlob);
           }
         }
       } catch (pdfUploadErr) {
