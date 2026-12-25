@@ -56,7 +56,7 @@ Because Cypher enforces authorization **on-chain** inside `CertVault.sol`, each 
 
 ## Core Features & Enhancements
 
-- **Role-Aware Access Control:** Separate **Recipient**, **Issuer**, and **Admin** portal routes, backed by smart-contract `onlyOwner` / `onlyAdmin` enforcement in [src/contracts/CertVault.sol](file:///d:/Deplicate/src/contracts/CertVault.sol).
+- **Role-Aware Access Control:** Separate **Recipient**, **Issuer**, and **Admin** portal routes, backed by smart-contract `onlyOwner` / `onlyAdmin` enforcement in [src/contracts/CertVault.sol](src/contracts/CertVault.sol).
 - **Dual IPFS Pinning (JSON + PDF):** Pins both structured certificate metadata (`/api/pinJSON`) and the rendered QR-embedded PDF (`/api/pinFile`) to IPFS via Pinata, with a Render LRU cache and browser Cache API for reliable PDF downloads.
 - **AES-256-GCM Encryption + SHA-256 Integrity:** Encrypts certificate metadata client-side using Web Crypto API before pinning to IPFS; embeds the decryption key inside the QR URL `#key=` fragment (never sent to HTTP servers).
 - **Drag-and-Drop PDF Byte-Hash Verification:** Computes the exact `SHA-256` digest of a dropped PDF in-browser to detect even a 1-byte modification.
