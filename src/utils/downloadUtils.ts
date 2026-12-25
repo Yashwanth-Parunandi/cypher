@@ -90,7 +90,7 @@ export const generateCertificatePDFBlob = async (
     await waitForImages(clone);
 
     const canvas = await html2canvas(clone, {
-      scale: 2.5,
+      scale: 2,
       useCORS: true,
       allowTaint: true,
       logging: false,
@@ -113,7 +113,7 @@ export const generateCertificatePDFBlob = async (
       format: 'a4',
     });
 
-    const imgData = canvas.toDataURL('image/png', 1.0);
+    const imgData = canvas.toDataURL('image/jpeg', 0.92);
     const pdfWidth = pdf.internal.pageSize.getWidth();
     const pdfHeight = pdf.internal.pageSize.getHeight();
     const margin = 5;
@@ -127,7 +127,7 @@ export const generateCertificatePDFBlob = async (
     const imgX = margin + (usableWidth - imgWidth * ratio) / 2;
     const imgY = margin + (usableHeight - imgHeight * ratio) / 2;
 
-    pdf.addImage(imgData, 'PNG', imgX, imgY, imgWidth * ratio, imgHeight * ratio);
+    pdf.addImage(imgData, 'JPEG', imgX, imgY, imgWidth * ratio, imgHeight * ratio);
     return pdf.output('blob');
   } catch (error) {
     console.error('Error generating certificate PDF blob:', error);
@@ -151,7 +151,7 @@ async function fetchPinnedPdfBlob(pdfIpfsHash: string): Promise<Blob | null> {
     for (const gateway of PDF_IPFS_GATEWAYS) {
       try {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 25000);
+        const timer = setTimeout(() => controller.abort(), 50000);
         const response = await fetch(`${gateway}${raw}`, { signal: controller.signal });
         clearTimeout(timer);
         if (response.ok) {
